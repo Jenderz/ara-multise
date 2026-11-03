@@ -207,6 +207,10 @@ export const api = {
 
     getStockBreakdown: (pid: string) => fetchApi(`get_stock_breakdown&product_id=${encodeURIComponent(pid)}`),
 
+    getInventoryAudit: (repair = false) => fetchApi(repair ? 'get_inventory_audit&repair=1' : 'get_inventory_audit'),
+
+    acknowledgeAuditOrder: (orderIds: string[]) => fetchApi('acknowledge_audit_order', 'POST', { orderIds }),
+
     transferStock: (pid: string, fromBranch: number, toBranch: number, amount: number, uid: string, uname: string, variantSku?: string, variantName?: string) =>
         fetchApi('transfer_stock', 'POST', {
             productId: pid,

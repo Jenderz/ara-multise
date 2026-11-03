@@ -68,7 +68,7 @@ const SearchableProductSelect: React.FC<SearchableProductSelectProps> = ({
             const matchVar = p.variants?.some(v => 
                 (v.sku || '').toLowerCase().includes(q) ||
                 (v.name || '').toLowerCase().includes(q) ||
-                Object.values(v.selections || {}).some(val => (val || '').toLowerCase().includes(q))
+                Object.values(v.selections || {}).some(val => String(val || '').toLowerCase().includes(q))
             );
             return matchTitle || matchCode || matchCat || matchVar;
         }).sort((a, b) => (a.title || '').localeCompare(b.title || ''));
@@ -274,7 +274,48 @@ export const InventoryAnalytics: React.FC<InventoryAnalyticsProps> = ({ products
     const [selectedProductId, setSelectedProductId] = useState<string>(''); // Filtro por producto
     const [selectedBranchId, setSelectedBranchId] = useState<number | 'all'>(isGlobalView ? 'all' : (currentBranch?.id || 1));
     const [mobileViewMode, setMobileViewMode] = useState<'cards' | 'table'>('cards');
-    const [inventorySubTab, setInventorySubTab] = useState<'movements' | 'stagnant'>('movements');
+    const [inventorySubTab, setInventorySubTab] = useState<'movements' | 'stagnant' | 'health'>('movements');
+
+    // --- ESTADO DE SALUD Y CONCILIACIÓN DE INVENTARIO ---
+    const [healthData, setHealthData] = useState<{
+        undeductedOrdersCount: number;
+        undeductedOrders: any[];
+        affectedProducts: any[];
+        parentMismatchesFixed?: number;
+        parentRepaired?: boolean;
+    } | null>(null);
+    const [loadingHealth, setLoadingHealth] = useState(false);
+
+    const loadHealthAudit = async (repair: boolean = false) => {
+        setLoadingHealth(true);
+        try {
+            const res = await api.getInventoryAudit(repair);
+            if (res && typeof res.undeductedOrdersCount === 'number') {
+                setHealthData(res);
+            }
+        } catch (e) {
+            console.error("Error loading inventory health audit:", e);
+        } finally {
+            setLoadingHealth(false);
+        }
+    };
+
+    useEffect(() => {
+        loadHealthAudit();
+    }, []);
+
+    const handleAcknowledgeOrders = async (orderIds: string[], label: string) => {
+        if (!orderIds.length) return;
+        if (!window.confirm(`¿Marcar ${label} como conciliado(s)?\n\nEsto pondrá stock_deducted = 1 en la base de datos SIN volver a restar unidades (úsalo cuando ya hayas ajustado el stock real mediante conteo físico).`)) {
+            return;
+        }
+        try {
+            await api.acknowledgeAuditOrder(orderIds);
+            await loadHealthAudit();
+        } catch (e: any) {
+            alert(e?.message || 'No se pudo actualizar el estado de conciliación.');
+        }
+    };
 
     // Estados de paginación
     const [currentPage, setCurrentPage] = useState(1);
@@ -467,9 +508,9 @@ export const InventoryAnalytics: React.FC<InventoryAnalyticsProps> = ({ products
                 </div>
             </div>
 
-            {/* SUB-NAVEGACIÓN: Auditoría vs Stock Estancado */}
+            {/* SUB-NAVEGACIÓN: Auditoría vs Stock Estancado vs Salud */}
             <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-zinc-900 p-2 sm:p-2.5 rounded-2xl border border-gray-100 dark:border-white/5 shadow-sm">
-                <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
                     <button
                         onClick={() => setInventorySubTab('movements')}
                         className={`flex-1 sm:flex-initial px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
@@ -480,6 +521,22 @@ export const InventoryAnalytics: React.FC<InventoryAnalyticsProps> = ({ products
                     >
                         <History size={15} />
                         <span>Auditoría de Movimientos</span>
+                    </button>
+                    <button
+                        onClick={() => setInventorySubTab('health')}
+                        className={`flex-1 sm:flex-initial px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+                            inventorySubTab === 'health'
+                                ? 'bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 shadow-sm border border-rose-200/50 dark:border-rose-800/40'
+                                : 'text-gray-500 hover:text-gray-900 dark:hover:text-white'
+                        }`}
+                    >
+                        <CheckCircle2 size={15} className={healthData && healthData.undeductedOrdersCount > 0 ? 'text-rose-500' : 'text-emerald-500'} />
+                        <span>Salud y Conciliación</span>
+                        {healthData && healthData.undeductedOrdersCount > 0 && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-rose-600 text-white">
+                                {healthData.undeductedOrdersCount}
+                            </span>
+                        )}
                     </button>
                     <button
                         onClick={() => setInventorySubTab('stagnant')}
@@ -497,6 +554,158 @@ export const InventoryAnalytics: React.FC<InventoryAnalyticsProps> = ({ products
 
             {inventorySubTab === 'stagnant' ? (
                 <StagnantStockAnalytics />
+            ) : inventorySubTab === 'health' ? (
+                <div className="bg-white dark:bg-zinc-900 p-4 sm:p-6 rounded-2xl sm:rounded-[2rem] border border-gray-100 dark:border-white/5 shadow-sm space-y-6">
+                    <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                        <div>
+                            <h3 className="font-bold text-base sm:text-lg dark:text-white flex items-center gap-2">
+                                <CheckCircle2 size={20} className="text-emerald-500 shrink-0" /> Diagnóstico de Salud y Conciliación de Stock
+                            </h3>
+                            <p className="text-xs text-gray-500 mt-0.5">
+                                Detecta pedidos históricos completados sin descuento de inventario y sincroniza automáticamente padres y variantes.
+                            </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <button
+                                onClick={() => loadHealthAudit()}
+                                disabled={loadingHealth}
+                                className="px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-white/10 text-xs font-bold text-gray-700 dark:text-white hover:bg-gray-200 dark:hover:bg-white/20 transition flex items-center gap-1.5"
+                            >
+                                <RotateCcw size={14} className={loadingHealth ? 'animate-spin' : ''} /> Actualizar Diagnóstico
+                            </button>
+                            {healthData && healthData.undeductedOrdersCount > 0 && (
+                                <button
+                                    onClick={() => handleAcknowledgeOrders(healthData.undeductedOrders.map((o: any) => o.id), `los ${healthData.undeductedOrdersCount} pedidos históricos`)}
+                                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white transition flex items-center gap-1.5 shadow-sm"
+                                >
+                                    <Check size={14} /> Marcar Todos Conciliados
+                                </button>
+                            )}
+                        </div>
+                    </div>
+
+                    {healthData?.parentMismatchesFixed ? (
+                        <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/40 text-xs text-blue-700 dark:text-blue-300 font-bold">
+                            {healthData.parentRepaired
+                                ? `Se sincronizaron ${healthData.parentMismatchesFixed} registro(s) de stock consolidado entre productos padre y sus variantes.`
+                                : `Se detectaron ${healthData.parentMismatchesFixed} registro(s) donde el stock del producto padre no coincide con la suma de sus variantes.`}
+                            {!healthData.parentRepaired && userRole === 'admin' && (
+                                <button
+                                    onClick={() => { if (window.confirm('¿Sincronizar el stock de los productos padre con la suma de sus variantes? No modifica el stock de las variantes.')) loadHealthAudit(true); }}
+                                    className="ml-3 px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[11px] font-bold hover:bg-blue-700"
+                                >
+                                    Sincronizar ahora
+                                </button>
+                            )}
+                        </div>
+                    ) : null}
+
+                    {!healthData || healthData.undeductedOrdersCount === 0 ? (
+                        <div className="p-8 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/60 dark:border-emerald-800/30 text-center space-y-2">
+                            <CheckCircle2 size={36} className="text-emerald-500 mx-auto" />
+                            <h4 className="font-bold text-sm dark:text-white">Inventario 100% Conciliado</h4>
+                            <p className="text-xs text-gray-500 max-w-md mx-auto">
+                                No existen pedidos completados pendientes de descontar stock y todas las variantes están sincronizadas con su producto principal.
+                            </p>
+                        </div>
+                    ) : (
+                        <div className="space-y-6">
+                            <div>
+                                <h4 className="text-xs font-black uppercase text-gray-500 mb-3">
+                                    1. Productos en pedidos completados históricos sin descuento ({healthData.affectedProducts.length} productos)
+                                </h4>
+                                <div className="overflow-x-auto border border-gray-100 dark:border-white/10 rounded-2xl">
+                                    <table className="w-full text-left border-collapse">
+                                        <thead>
+                                            <tr className="bg-gray-50 dark:bg-white/5 text-[10px] font-bold uppercase text-gray-400 border-b border-gray-100 dark:border-white/5">
+                                                <th className="py-2.5 px-3">Producto</th>
+                                                <th className="py-2.5 px-3 text-center">Unid. No Descontadas</th>
+                                                <th className="py-2.5 px-3 text-center">Stock Actual en BD</th>
+                                                <th className="py-2.5 px-3">Pedidos</th>
+                                                <th className="py-2.5 px-3 text-right">Acción</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-gray-100 dark:divide-white/5 text-xs">
+                                            {healthData.affectedProducts.map((ap: any, i: number) => (
+                                                <tr key={i} className="hover:bg-gray-50/60 dark:hover:bg-white/5">
+                                                    <td className="py-2.5 px-3 font-bold dark:text-white">
+                                                        {ap.title}
+                                                        {ap.sku && <span className="ml-1.5 text-[10px] font-mono text-gray-400">({ap.sku})</span>}
+                                                    </td>
+                                                    <td className="py-2.5 px-3 text-center">
+                                                        <span className="px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 font-black">
+                                                            {ap.undeductedUnits} u.
+                                                        </span>
+                                                    </td>
+                                                    <td className="py-2.5 px-3 text-center font-black text-ios-blue">
+                                                        {ap.currentStockInDb} u.
+                                                    </td>
+                                                    <td className="py-2.5 px-3 text-[11px] font-mono text-gray-500">
+                                                        {(ap.orderIds || []).map((oid: string) => `#${oid}`).join(', ')}
+                                                    </td>
+                                                    <td className="py-2.5 px-3 text-right">
+                                                        <button
+                                                            onClick={() => handleAcknowledgeOrders(ap.orderIds || [], `los pedidos de "${ap.title}"`)}
+                                                            className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold text-[11px] hover:bg-emerald-100 transition"
+                                                        >
+                                                            Conciliar ({ap.orderIds?.length || 0})
+                                                        </button>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+
+                            <div>
+                                <h4 className="text-xs font-black uppercase text-gray-500 mb-3">
+                                    2. Detalle de Pedidos Históricos con stock_deducted = 0 ({healthData.undeductedOrdersCount})
+                                </h4>
+                                <div className="overflow-x-auto border border-gray-100 dark:border-white/10 rounded-2xl">
+                                    <table className="w-full text-left border-collapse">
+                                        <thead>
+                                            <tr className="bg-gray-50 dark:bg-white/5 text-[10px] font-bold uppercase text-gray-400 border-b border-gray-100 dark:border-white/5">
+                                                <th className="py-2.5 px-3">Pedido</th>
+                                                <th className="py-2.5 px-3">Fecha</th>
+                                                <th className="py-2.5 px-3">Cliente / Canal</th>
+                                                <th className="py-2.5 px-3">Ítems</th>
+                                                <th className="py-2.5 px-3 text-right">Estado</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-gray-100 dark:divide-white/5 text-xs">
+                                            {healthData.undeductedOrders.map((ord: any) => (
+                                                <tr key={ord.id} className="hover:bg-gray-50/60 dark:hover:bg-white/5">
+                                                    <td className="py-2.5 px-3 font-mono font-bold dark:text-white">#{ord.id}</td>
+                                                    <td className="py-2.5 px-3 text-gray-500 whitespace-nowrap">
+                                                        {new Date(ord.date).toLocaleString('es-VE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                                                    </td>
+                                                    <td className="py-2.5 px-3">
+                                                        <span className="font-bold dark:text-white">{ord.customerName || 'Cliente'}</span>
+                                                        <span className="ml-1.5 text-[10px] text-gray-400 uppercase">({ord.deliveryMethod})</span>
+                                                    </td>
+                                                    <td className="py-2.5 px-3 text-[11px] text-gray-600 dark:text-gray-300">
+                                                        {(ord.items || []).map((it: any, idx: number) => (
+                                                            <div key={idx}>{it.quantity}x {it.title}</div>
+                                                        ))}
+                                                    </td>
+                                                    <td className="py-2.5 px-3 text-right">
+                                                        <button
+                                                            onClick={() => handleAcknowledgeOrders([ord.id], `el pedido #${ord.id}`)}
+                                                            className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-white/10 hover:bg-emerald-600 hover:text-white font-bold text-[11px] transition"
+                                                        >
+                                                            Marcar Conciliado
+                                                        </button>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
             ) : (
                 /* SECCIÓN DE AUDITORÍA Y MERMAS CON FILTROS */
                 <div className="bg-white dark:bg-zinc-900 p-4 sm:p-6 rounded-2xl sm:rounded-[2rem] border border-gray-100 dark:border-white/5 shadow-sm max-w-full relative">

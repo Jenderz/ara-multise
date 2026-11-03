@@ -1,5 +1,38 @@
 
 <?php
+if (!function_exists('recalcParentVariantStock')) {
+    function recalcParentVariantStock($pdo, $parentId, $branchId)
+    {
+        $parentId = strval($parentId);
+        $branchId = intval($branchId);
+        if ($parentId === '' || $branchId <= 0) return null;
+
+        $stmtP = $pdo->prepare("SELECT variants FROM `products` WHERE id = ? LIMIT 1");
+        $stmtP->execute([$parentId]);
+        $rawVars = $stmtP->fetchColumn();
+        if (!$rawVars) return null;
+
+        $vars = safeJsonDecode($rawVars);
+        if (!is_array($vars) || empty($vars)) return null;
+
+        $varIds = array_values(array_filter(array_map(function ($v) {
+            return isset($v['id']) ? strval($v['id']) : '';
+        }, $vars)));
+
+        if (empty($varIds)) return null;
+
+        $placeholders = implode(',', array_fill(0, count($varIds), '?'));
+        $sumStmt = $pdo->prepare("SELECT COALESCE(SUM(stock), 0) FROM `inventory` WHERE branch_id = ? AND product_id IN ($placeholders)");
+        $sumStmt->execute(array_merge([$branchId], $varIds));
+        $consolidated = intval($sumStmt->fetchColumn() ?: 0);
+
+        $pdo->prepare("INSERT INTO `inventory` (product_id, branch_id, stock, updated_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE `stock` = VALUES(`stock`), `updated_at` = VALUES(`updated_at`)")
+            ->execute([$parentId, $branchId, $consolidated, time()]);
+
+        return $consolidated;
+    }
+}
+
 function handleSaveProduct($pdo, $input, $branchId)
 {
     $authUser = getAuthUser($pdo);
@@ -54,7 +87,7 @@ function handleSaveProduct($pdo, $input, $branchId)
                         if (!empty($deletedIds)) {
                             $inQ = implode(',', array_fill(0, count($deletedIds), '?'));
                             $pdo->prepare("DELETE FROM `inventory` WHERE `product_id` IN ($inQ)")->execute(array_values($deletedIds));
-                            $pdo->prepare("DELETE FROM `product_movements` WHERE `product_id` IN ($inQ)")->execute(array_values($deletedIds));
+                            // NOTA AUDITORÍA: No eliminar product_movements para preservar el Kardex histórico inmutable.
                         }
                     }
                 }
@@ -118,16 +151,23 @@ function handleSaveProduct($pdo, $input, $branchId)
         $effectiveBranchId = $branchId > 0 ? $branchId : 0;
         $hasVariants = !empty($cleanVariants);
 
-        // Bloqueo optimista si se envió expectedStock (solo aplica a productos simples, ya que en variantes el stock existente no se sobrescribe aquí)
+        // Bloqueo optimista si se envió expectedStock (aplica tanto a simples como a variantes mediante expectedVariantStocks)
         $hasExpectedStock = array_key_exists('expectedStock', $p);
         $expectedStockVal = $hasExpectedStock ? intval($p['expectedStock']) : null;
+        $expectedVariantStocks = (!empty($p['expectedVariantStocks']) && (is_array($p['expectedVariantStocks']) || is_object($p['expectedVariantStocks'])))
+            ? (array)$p['expectedVariantStocks']
+            : [];
 
         if ($effectiveBranchId > 0 && $hasExpectedStock && !$isNew && !$hasVariants) {
-            $stmtCheckCur = $pdo->prepare("SELECT stock FROM `inventory` WHERE product_id = ? AND branch_id = ?");
-            $stmtCheckCur->execute([$p['id'], $effectiveBranchId]);
-            $currentDbStock = $stmtCheckCur->fetchColumn();
-            if ($currentDbStock !== false && intval($currentDbStock) !== $expectedStockVal) {
-                throw new Exception("El stock de este producto cambió en el servidor (actual: {$currentDbStock}, esperado: {$expectedStockVal}). Recarga antes de guardar.", 409);
+            $newStockReq = max(0, intval($p['stock'] ?? 0));
+            // Solo bloquear si el usuario realmente intentó cambiar el stock respecto a lo que vio al abrir
+            if ($newStockReq !== $expectedStockVal) {
+                $stmtCheckCur = $pdo->prepare("SELECT stock FROM `inventory` WHERE product_id = ? AND branch_id = ? FOR UPDATE");
+                $stmtCheckCur->execute([$p['id'], $effectiveBranchId]);
+                $currentDbStock = $stmtCheckCur->fetchColumn();
+                if ($currentDbStock !== false && intval($currentDbStock) !== $expectedStockVal) {
+                    throw new Exception("El stock de este producto cambió en el servidor (actual: {$currentDbStock}, esperado: {$expectedStockVal}). Recarga antes de guardar.", 409);
+                }
             }
         }
 
@@ -162,7 +202,7 @@ function handleSaveProduct($pdo, $input, $branchId)
                                     ->execute([generateUniqueId(), $vId, $bId, $p['userId'] ?? 'system', $p['userName'] ?? 'Creador', 'entry', $stkVal, $stkVal, 'Stock Inicial Variante' . $vLabel, time() * 1000]);
                             }
                         } else {
-                            $stmtCheckVar = $pdo->prepare("SELECT stock FROM `inventory` WHERE product_id = ? AND branch_id = ?");
+                            $stmtCheckVar = $pdo->prepare("SELECT stock FROM `inventory` WHERE product_id = ? AND branch_id = ? FOR UPDATE");
                             $stmtCheckVar->execute([$vId, $bId]);
                             $cVarStk = $stmtCheckVar->fetchColumn();
                             if ($cVarStk === false) {
@@ -171,12 +211,17 @@ function handleSaveProduct($pdo, $input, $branchId)
                                     $pdo->prepare("INSERT INTO `product_movements` (id, product_id, branch_id, user_id, user_name, type, amount, stock_after, reference, date) VALUES (?,?,?,?,?,?,?,?,?,?)")
                                         ->execute([generateUniqueId(), $vId, $bId, $p['userId'] ?? 'system', $p['userName'] ?? 'Editor', 'entry', $stkVal, $stkVal, 'Stock Inicial Variante' . $vLabel, time() * 1000]);
                                 }
-                            } else if (intval($cVarStk) !== $stkVal) {
+                            } else if (array_key_exists($vId, $expectedVariantStocks) && intval($expectedVariantStocks[$vId]) !== $stkVal) {
+                                if (intval($cVarStk) !== intval($expectedVariantStocks[$vId])) {
+                                    throw new Exception("El stock de la variante{$vLabel} cambió por una venta o ajuste mientras editabas (actual: {$cVarStk}, esperado: {$expectedVariantStocks[$vId]}). Recarga antes de guardar.", 409);
+                                }
                                 $overwriteStmt->execute([$vId, $bId, $stkVal, time()]);
                                 $diff = $stkVal - intval($cVarStk);
-                                $mType = $diff > 0 ? 'entry' : 'exit';
-                                $pdo->prepare("INSERT INTO `product_movements` (id, product_id, branch_id, user_id, user_name, type, amount, stock_after, reference, date) VALUES (?,?,?,?,?,?,?,?,?,?)")
-                                    ->execute([generateUniqueId(), $vId, $bId, $p['userId'] ?? 'system', $p['userName'] ?? 'Editor', $mType, abs($diff), $stkVal, 'Ajuste Directo Variante' . $vLabel, time() * 1000]);
+                                if ($diff !== 0) {
+                                    $mType = $diff > 0 ? 'entry' : 'exit';
+                                    $pdo->prepare("INSERT INTO `product_movements` (id, product_id, branch_id, user_id, user_name, type, amount, stock_after, reference, date) VALUES (?,?,?,?,?,?,?,?,?,?)")
+                                        ->execute([generateUniqueId(), $vId, $bId, $p['userId'] ?? 'system', $p['userName'] ?? 'Editor', $mType, abs($diff), $stkVal, 'Ajuste Directo Variante' . $vLabel, time() * 1000]);
+                                }
                             }
                         }
                     }
@@ -196,7 +241,7 @@ function handleSaveProduct($pdo, $input, $branchId)
                                 ->execute([generateUniqueId(), $vId, $effectiveBranchId, $p['userId'] ?? 'system', $p['userName'] ?? 'Creador', 'entry', $vStock, $vStock, 'Stock Inicial Variante' . $vLabel, time() * 1000]);
                         }
                     } else {
-                        $stmtCheckVar = $pdo->prepare("SELECT stock FROM `inventory` WHERE product_id = ? AND branch_id = ?");
+                        $stmtCheckVar = $pdo->prepare("SELECT stock FROM `inventory` WHERE product_id = ? AND branch_id = ? FOR UPDATE");
                         $stmtCheckVar->execute([$vId, $effectiveBranchId]);
                         $cVarStk = $stmtCheckVar->fetchColumn();
                         if ($cVarStk === false) {
@@ -205,12 +250,17 @@ function handleSaveProduct($pdo, $input, $branchId)
                                 $pdo->prepare("INSERT INTO `product_movements` (id, product_id, branch_id, user_id, user_name, type, amount, stock_after, reference, date) VALUES (?,?,?,?,?,?,?,?,?,?)")
                                     ->execute([generateUniqueId(), $vId, $effectiveBranchId, $p['userId'] ?? 'system', $p['userName'] ?? 'Editor', 'entry', $vStock, $vStock, 'Stock Inicial Variante' . $vLabel, time() * 1000]);
                             }
-                        } else if (intval($cVarStk) !== $vStock) {
+                        } else if (array_key_exists($vId, $expectedVariantStocks) && intval($expectedVariantStocks[$vId]) !== $vStock) {
+                            if (intval($cVarStk) !== intval($expectedVariantStocks[$vId])) {
+                                throw new Exception("El stock de la variante{$vLabel} cambió por una venta o ajuste mientras editabas (actual: {$cVarStk}, esperado: {$expectedVariantStocks[$vId]}). Recarga antes de guardar.", 409);
+                            }
                             $overwriteStmt->execute([$vId, $effectiveBranchId, $vStock, time()]);
                             $diff = $vStock - intval($cVarStk);
-                            $mType = $diff > 0 ? 'entry' : 'exit';
-                            $pdo->prepare("INSERT INTO `product_movements` (id, product_id, branch_id, user_id, user_name, type, amount, stock_after, reference, date) VALUES (?,?,?,?,?,?,?,?,?,?)")
-                                ->execute([generateUniqueId(), $vId, $effectiveBranchId, $p['userId'] ?? 'system', $p['userName'] ?? 'Editor', $mType, abs($diff), $vStock, 'Ajuste Directo Variante' . $vLabel, time() * 1000]);
+                            if ($diff !== 0) {
+                                $mType = $diff > 0 ? 'entry' : 'exit';
+                                $pdo->prepare("INSERT INTO `product_movements` (id, product_id, branch_id, user_id, user_name, type, amount, stock_after, reference, date) VALUES (?,?,?,?,?,?,?,?,?,?)")
+                                    ->execute([generateUniqueId(), $vId, $effectiveBranchId, $p['userId'] ?? 'system', $p['userName'] ?? 'Editor', $mType, abs($diff), $vStock, 'Ajuste Directo Variante' . $vLabel, time() * 1000]);
+                            }
                         }
                     }
                 }
@@ -234,11 +284,25 @@ function handleSaveProduct($pdo, $input, $branchId)
                     $bId = intval($bId);
                     if ($bId <= 0) continue;
                     $stkVal = max(0, intval($bStock));
-                    $overwriteStmt->execute([$p['id'], $bId, $stkVal, time()]);
+                    if ($isNew) {
+                        $overwriteStmt->execute([$p['id'], $bId, $stkVal, time()]);
+                    } else if ($hasExpectedStock && $stkVal !== $expectedStockVal) {
+                        $overwriteStmt->execute([$p['id'], $bId, $stkVal, time()]);
+                    } else {
+                        $insertInitialStmt->execute([$p['id'], $bId, $stkVal, time()]);
+                    }
                 }
             } else if ($effectiveBranchId > 0) {
                 $newStockParent = max(0, intval($p['stock'] ?? 0));
-                $overwriteStmt->execute([$p['id'], $effectiveBranchId, $newStockParent, time()]);
+                if ($isNew) {
+                    $overwriteStmt->execute([$p['id'], $effectiveBranchId, $newStockParent, time()]);
+                } else if ($hasExpectedStock && $newStockParent !== $expectedStockVal) {
+                    // El usuario sí cambió el stock en el formulario y ya pasó el bloqueo optimista
+                    $overwriteStmt->execute([$p['id'], $effectiveBranchId, $newStockParent, time()]);
+                } else {
+                    // No cambió el stock (o no envió expectedStock): asegurar que exista la fila pero NO pisar el stock actual
+                    $insertInitialStmt->execute([$p['id'], $effectiveBranchId, $newStockParent, time()]);
+                }
             }
         }
 
@@ -562,6 +626,7 @@ function handleSaveOrder($pdo, $input, $branchId)
             }
         }
 
+        $ensureRowForOrder = $pdo->prepare("INSERT IGNORE INTO `inventory` (product_id, branch_id, stock, updated_at) VALUES (?, ?, 0, ?)");
         $stockRestore = $pdo->prepare("UPDATE `inventory` SET `stock` = `stock` + ?, `updated_at` = ? WHERE `product_id` = ? AND `branch_id` = ?");
         $movementInsert = $pdo->prepare("INSERT INTO `product_movements` (id, product_id, branch_id, user_id, user_name, type, amount, stock_after, reference, date) VALUES (?,?,?,?,?,?,?,?,?,?)");
         $stockFetch = $pdo->prepare("SELECT `stock` FROM `inventory` WHERE `product_id` = ? AND `branch_id` = ?");
@@ -589,9 +654,10 @@ function handleSaveOrder($pdo, $input, $branchId)
                     $prodId = $item['productId'];
                     $targetId = !empty($item['variantId']) ? $item['variantId'] : $prodId;
 
+                    $ensureRowForOrder->execute([$targetId, $branchToRestore, time()]);
                     $stockRestore->execute([$qty, time(), $targetId, $branchToRestore]);
                     if ($targetId !== $prodId) {
-                        $stockRestore->execute([$qty, time(), $prodId, $branchToRestore]);
+                        recalcParentVariantStock($pdo, $prodId, $branchToRestore);
                     }
 
                     $stockFetch->execute([$targetId, $branchToRestore]);
@@ -625,9 +691,10 @@ function handleSaveOrder($pdo, $input, $branchId)
                     $prodId = $item['productId'];
                     $targetId = !empty($item['variantId']) ? $item['variantId'] : $prodId;
 
+                    $ensureRowForOrder->execute([$targetId, $oldBranchId, time()]);
                     $stockRestore->execute([$qty, time(), $targetId, $oldBranchId]);
                     if ($targetId !== $prodId) {
-                        $stockRestore->execute([$qty, time(), $prodId, $oldBranchId]);
+                        recalcParentVariantStock($pdo, $prodId, $oldBranchId);
                     }
 
                     $stockFetch->execute([$targetId, $oldBranchId]);
@@ -647,6 +714,7 @@ function handleSaveOrder($pdo, $input, $branchId)
 
             // B. Descontar nuevos items con chequeo atómico en la nueva sede
             $itemsArrNew = safeJsonDecode($itemsJson);
+            $ensureRowStmt = $pdo->prepare("INSERT IGNORE INTO `inventory` (product_id, branch_id, stock, updated_at) VALUES (?, ?, 0, ?)");
             $stockUpdateAtomic = $pdo->prepare("UPDATE `inventory` SET `stock` = `stock` - ?, `updated_at` = ? WHERE `product_id` = ? AND `branch_id` = ? AND `stock` >= ?");
             $stockUpdateNoLimit = $pdo->prepare("UPDATE `inventory` SET `stock` = `stock` - ?, `updated_at` = ? WHERE `product_id` = ? AND `branch_id` = ?");
 
@@ -663,6 +731,7 @@ function handleSaveOrder($pdo, $input, $branchId)
 
                     if ($trackStock) {
                         if ($allowNegativeStock) {
+                            $ensureRowStmt->execute([$targetId, $activeBranchId, time()]);
                             $stockUpdateNoLimit->execute([$qty, time(), $targetId, $activeBranchId]);
                         } else {
                             $stockUpdateAtomic->execute([$qty, time(), $targetId, $activeBranchId, $qty]);
@@ -671,12 +740,13 @@ function handleSaveOrder($pdo, $input, $branchId)
                             }
                         }
                         if ($targetId !== $prodId) {
-                            $stockUpdateNoLimit->execute([$qty, time(), $prodId, $activeBranchId]);
+                            recalcParentVariantStock($pdo, $prodId, $activeBranchId);
                         }
                     } else {
+                        $ensureRowStmt->execute([$targetId, $activeBranchId, time()]);
                         $stockUpdateNoLimit->execute([$qty, time(), $targetId, $activeBranchId]);
                         if ($targetId !== $prodId) {
-                            $stockUpdateNoLimit->execute([$qty, time(), $prodId, $activeBranchId]);
+                            recalcParentVariantStock($pdo, $prodId, $activeBranchId);
                         }
                     }
 
@@ -697,7 +767,11 @@ function handleSaveOrder($pdo, $input, $branchId)
         }
 
         // 4. DESCONTAR STOCK EN COMPLETADO NUEVO O TRANSICIÓN A COMPLETED
-        $shouldProcessStock = filter_var($o['processStock'] ?? false, FILTER_VALIDATE_BOOLEAN) || (!isset($o['processStock']) && $newStatus === 'completed' && $isDeducted === 0);
+        // HOTFIX inventario: el servidor decide el descuento, NO la bandera `processStock` del cliente.
+        // Se descuenta siempre que la orden TRANSITE a 'completed' (nueva, pendiente o reactivada) y aún no esté descontada.
+        // Las órdenes ya 'completed' con stock_deducted=0 (legado) NO se re-descuentan al editarlas,
+        // para evitar doble descuento sobre stock que ya fue corregido con conteos físicos.
+        $shouldProcessStock = ($oldStatus !== 'completed');
 
         if ($isDeducted === 0 && $newStatus === 'completed' && $shouldProcessStock) {
             $itemsArr = safeJsonDecode($itemsJson);
@@ -745,6 +819,7 @@ function handleSaveOrder($pdo, $input, $branchId)
             }
 
             // Fase 2: Descuento atómico y registro de movimientos
+            $ensureRowStmt = $pdo->prepare("INSERT IGNORE INTO `inventory` (product_id, branch_id, stock, updated_at) VALUES (?, ?, 0, ?)");
             $stockUpdateAtomic = $pdo->prepare("UPDATE `inventory` SET `stock` = `stock` - ?, `updated_at` = ? WHERE `product_id` = ? AND `branch_id` = ? AND `stock` >= ?");
             $stockUpdateNoLimit = $pdo->prepare("UPDATE `inventory` SET `stock` = `stock` - ?, `updated_at` = ? WHERE `product_id` = ? AND `branch_id` = ?");
 
@@ -762,6 +837,7 @@ function handleSaveOrder($pdo, $input, $branchId)
 
                     if ($trackStock) {
                         if ($allowNegativeStock) {
+                            $ensureRowStmt->execute([$targetId, $activeBranchId, time()]);
                             $stockUpdateNoLimit->execute([$qty, time(), $targetId, $activeBranchId]);
                         } else {
                             $stockUpdateAtomic->execute([$qty, time(), $targetId, $activeBranchId, $qty]);
@@ -770,12 +846,13 @@ function handleSaveOrder($pdo, $input, $branchId)
                             }
                         }
                         if ($targetId !== $prodId) {
-                            $stockUpdateNoLimit->execute([$qty, time(), $prodId, $activeBranchId]);
+                            recalcParentVariantStock($pdo, $prodId, $activeBranchId);
                         }
                     } else {
+                        $ensureRowStmt->execute([$targetId, $activeBranchId, time()]);
                         $stockUpdateNoLimit->execute([$qty, time(), $targetId, $activeBranchId]);
                         if ($targetId !== $prodId) {
-                            $stockUpdateNoLimit->execute([$qty, time(), $prodId, $activeBranchId]);
+                            recalcParentVariantStock($pdo, $prodId, $activeBranchId);
                         }
                     }
 
@@ -801,6 +878,11 @@ function handleSaveOrder($pdo, $input, $branchId)
                 }
             }
             $isDeducted = 1;
+        }
+
+        // INVARIANTE DE INTEGRIDAD (Fase 1.2): Ninguna orden nueva o que transite a 'completed' puede guardarse sin stock_deducted = 1
+        if ($newStatus === 'completed' && $oldStatus !== 'completed' && intval($isDeducted) !== 1) {
+            throw new Exception("Error de integridad: No se pudo confirmar el descuento de inventario para completar la orden.");
         }
 
         // Determinar fecha autoritativa del servidor (Fase 4.1)
@@ -1079,6 +1161,7 @@ function handleDelete($pdo, $table, $idField, $idValue)
                 $branchId = intval($order['branch_id'] ?: 1);
                 $items = safeJsonDecode($order['items'] ?? '[]');
 
+                $ensureRowDel = $pdo->prepare("INSERT IGNORE INTO `inventory` (product_id, branch_id, stock, updated_at) VALUES (?, ?, 0, ?)");
                 $stockRestore = $pdo->prepare("UPDATE `inventory` SET `stock` = `stock` + ?, `updated_at` = ? WHERE `product_id` = ? AND `branch_id` = ?");
                 $movementInsert = $pdo->prepare("INSERT INTO `product_movements` (id, product_id, branch_id, user_id, user_name, type, amount, stock_after, reference, date) VALUES (?,?,?,?,?,?,?,?,?,?)");
                 $stockFetch = $pdo->prepare("SELECT `stock` FROM `inventory` WHERE `product_id` = ? AND `branch_id` = ?");
@@ -1089,9 +1172,10 @@ function handleDelete($pdo, $table, $idField, $idValue)
                         $prodId = $item['productId'];
                         $targetId = !empty($item['variantId']) ? $item['variantId'] : $prodId;
 
+                        $ensureRowDel->execute([$targetId, $branchId, time()]);
                         $stockRestore->execute([$qty, time(), $targetId, $branchId]);
                         if ($targetId !== $prodId) {
-                            $stockRestore->execute([$qty, time(), $prodId, $branchId]);
+                            recalcParentVariantStock($pdo, $prodId, $branchId);
                         }
                         $stockFetch->execute([$targetId, $branchId]);
                         $currentStock = $stockFetch->fetchColumn() ?: 0;
@@ -1116,14 +1200,12 @@ function handleDelete($pdo, $table, $idField, $idValue)
         // Ejecutar borrado de la entidad principal
         $pdo->prepare("DELETE FROM `$table` WHERE `$idField` = ?")->execute([$idValue]);
 
-        // Limpieza en cascada manual si es producto (incluye sus variantes)
+        // Limpieza en cascada manual si es producto (incluye sus variantes, preservando Kardex en product_movements)
         if ($table === 'products') {
             foreach ($variantIdsToDelete as $vId) {
                 $pdo->prepare("DELETE FROM `inventory` WHERE product_id = ?")->execute([$vId]);
-                $pdo->prepare("DELETE FROM `product_movements` WHERE product_id = ?")->execute([$vId]);
             }
             $pdo->prepare("DELETE FROM `inventory` WHERE product_id = ?")->execute([$idValue]);
-            $pdo->prepare("DELETE FROM `product_movements` WHERE product_id = ?")->execute([$idValue]);
         }
 
         // Limpieza en cascada si se elimina una sede

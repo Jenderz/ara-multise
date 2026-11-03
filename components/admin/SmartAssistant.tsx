@@ -714,7 +714,7 @@ export const SmartAssistant: React.FC<SmartAssistantProps> = ({ activeTab, onNav
                 { label: '💱 Tasa BCV & Paralelo', query: 'tasa de cambio' },
                 { label: '🏢 Cambiar Sede', query: 'cambiar sede' },
                 { label: '🏷️ Cupones Activos', query: 'cupones' },
-                { label: '🚀 Novedades v2.1', query: 'novedades de la version' },
+                { label: '🚀 Novedades v2.2', query: 'novedades de la version' },
             ];
         }
 
@@ -738,7 +738,7 @@ export const SmartAssistant: React.FC<SmartAssistantProps> = ({ activeTab, onNav
 
         // General Admin / Dashboard
         return [
-            { label: '🚀 Novedades v2.1', query: 'novedades de la version' },
+            { label: '🚀 Novedades v2.2', query: 'novedades de la version' },
             { label: '⚡ Briefing Hoy', query: 'resumen de hoy' },
             { label: '📦 Pedidos Pendientes', query: 'pedidos pendientes' },
             { label: '💱 Tasas del Día', query: 'tasa de cambio' },

@@ -61,7 +61,7 @@ if (($_SERVER['HTTP_X_APP_TOKEN'] ?? '') !== 'AraEcom_v5_Secure') {
 $pdo = getDBConnection();
 
 $schemaLock = __DIR__ . '/.schema_version';
-$currentSchemaVersion = 12;
+$currentSchemaVersion = 13;
 if (!file_exists($schemaLock) || intval(@file_get_contents($schemaLock)) < $currentSchemaVersion) {
     checkAndMigrateDB($pdo);
     @file_put_contents($schemaLock, strval($currentSchemaVersion));
@@ -202,6 +202,14 @@ try {
         case 'get_stock_breakdown':
             require_once 'lib/inventory.php';
             handleStockBreakdown($pdo);
+            break;
+        case 'get_inventory_audit':
+            require_once 'lib/inventory.php';
+            handleGetInventoryAudit($pdo, $branchId);
+            break;
+        case 'acknowledge_audit_order':
+            require_once 'lib/inventory.php';
+            handleAcknowledgeAuditOrder($pdo, $input);
             break;
         case 'get_product_history':
             $stmt = $pdo->prepare("SELECT * FROM `product_movements` WHERE `product_id` = ? ORDER BY `date` DESC LIMIT 100");

@@ -260,6 +260,7 @@ function checkAndMigrateDB($pdo) {
         $indexes = [
             "CREATE INDEX idx_orders_branch_date ON `orders` (`branch_id`, `date`)",
             "CREATE INDEX idx_orders_status ON `orders` (`status`)",
+            "CREATE INDEX idx_orders_status_deducted ON `orders` (`status`, `stock_deducted`)",
             "CREATE INDEX idx_orders_date ON `orders` (`date`)",
             "CREATE INDEX idx_orders_customer_phone ON `orders` (`customer_phone`)",
             "CREATE INDEX idx_orders_advisor_id ON `orders` (`advisor_id`)",

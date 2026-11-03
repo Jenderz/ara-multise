@@ -83,10 +83,17 @@ export const ProductsModule = ({ categories, addProduct, updateProduct, deletePr
     const handleSaveProduct = async (data: any) => {
         try {
             if (editingProduct) {
+                const expectedVariantStocks: Record<string, number> = {};
+                if (editingProduct.variants && Array.isArray(editingProduct.variants)) {
+                    editingProduct.variants.forEach(v => {
+                        if (v.id) expectedVariantStocks[v.id] = Number(v.stock) || 0;
+                    });
+                }
                 await updateProduct({
                     ...data,
                     id: editingProduct.id,
-                    expectedStock: editingProduct.stock
+                    expectedStock: editingProduct.stock,
+                    expectedVariantStocks
                 });
                 addNotification({ title: 'Actualizado', body: 'Producto guardado.', type: 'success' });
             } else {

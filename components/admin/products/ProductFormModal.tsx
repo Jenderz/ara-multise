@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Product, Category, VariantOption, ProductVariant } from '../../../types';
 import { Button, Input, ImageUploader } from '../../UIComponents';
 import { ImageCropper } from '../../ImageCropper';
@@ -19,10 +19,17 @@ import { now } from '../../../utils/serverClock';
 interface OptionValuesTagInputProps {
     values: string[];
     onChange: (values: string[]) => void;
+    draft?: string;
+    onDraftChange?: (draft: string) => void;
 }
 
-const OptionValuesTagInput: React.FC<OptionValuesTagInputProps> = ({ values, onChange }) => {
-    const [draft, setDraft] = useState('');
+const OptionValuesTagInput: React.FC<OptionValuesTagInputProps> = ({ values, onChange, draft: externalDraft, onDraftChange }) => {
+    const [internalDraft, setInternalDraft] = useState('');
+    const draft = externalDraft !== undefined ? externalDraft : internalDraft;
+    const setDraft = (val: string) => {
+        if (onDraftChange) onDraftChange(val);
+        else setInternalDraft(val);
+    };
 
     const addValues = (raw: string) => {
         const parts = raw
@@ -58,37 +65,156 @@ const OptionValuesTagInput: React.FC<OptionValuesTagInputProps> = ({ values, onC
                     </button>
                 </span>
             ))}
-            <input
-                className="flex-1 min-w-[140px] bg-transparent text-xs outline-none px-2 py-1 dark:text-white placeholder-gray-400 font-medium"
-                placeholder={values.length === 0 ? "Escribe valores y pulsa Enter o coma (,)..." : "+ Añadir..."}
-                value={draft}
-                onChange={e => {
-                    const text = e.target.value;
-                    if (text.includes(',')) {
-                        addValues(text);
-                    } else {
-                        setDraft(text);
-                    }
-                }}
-                onKeyDown={e => {
-                    if (e.key === 'Enter' || e.key === ',') {
-                        e.preventDefault();
+            <div className="flex-1 min-w-[140px] flex items-center gap-1">
+                <input
+                    className="flex-1 bg-transparent text-xs outline-none px-2 py-1 dark:text-white placeholder-gray-400 font-medium"
+                    placeholder={values.length === 0 ? "Escribe valores y pulsa Enter o coma (,)..." : "+ Añadir valor..."}
+                    value={draft}
+                    onChange={e => {
+                        const text = e.target.value;
+                        if (text.includes(',')) {
+                            addValues(text);
+                        } else {
+                            setDraft(text);
+                        }
+                    }}
+                    onKeyDown={e => {
+                        if (e.key === 'Enter' || e.key === ',') {
+                            e.preventDefault();
+                            if (draft.trim()) {
+                                addValues(draft);
+                            }
+                        } else if (e.key === 'Backspace' && draft === '' && values.length > 0) {
+                            e.preventDefault();
+                            removeValue(values.length - 1);
+                        }
+                    }}
+                    onBlur={() => {
                         if (draft.trim()) {
                             addValues(draft);
                         }
-                    } else if (e.key === 'Backspace' && draft === '' && values.length > 0) {
-                        e.preventDefault();
-                        removeValue(values.length - 1);
-                    }
-                }}
-                onBlur={() => {
-                    if (draft.trim()) {
-                        addValues(draft);
-                    }
-                }}
-            />
+                    }}
+                />
+                {draft.trim() && (
+                    <button
+                        type="button"
+                        onMouseDown={e => {
+                            e.preventDefault();
+                            addValues(draft);
+                        }}
+                        className="px-2 py-1 bg-ios-blue text-white text-[10px] font-bold rounded-lg shadow-xs hover:bg-blue-600 transition shrink-0"
+                        title="Agregar valor"
+                    >
+                        + Añadir
+                    </button>
+                )}
+            </div>
         </div>
     );
+};
+
+// Llave canónica de una combinación
+const buildCombinationKeyStatic = (selections: Record<string, string>): string =>
+    Object.keys(selections || {})
+        .sort()
+        .map(k => `${k}:${selections[k]}`)
+        .join('|');
+
+// Normaliza variantes heredadas/manuales y sincroniza variantOptions para que nunca falten valores existentes
+const normalizeAndSyncVariants = (
+    rawVariants: ProductVariant[] | undefined,
+    rawOptions: VariantOption[] | undefined
+): { variants: ProductVariant[]; variantOptions: VariantOption[] } => {
+    const list = Array.isArray(rawVariants) ? rawVariants : [];
+    const opts = Array.isArray(rawOptions) ? rawOptions : [];
+
+    if (list.length === 0) {
+        return { variants: [], variantOptions: opts };
+    }
+
+    // Determinar nombre del atributo principal si hay variantes con selections vacío
+    let defaultAttrName = opts.find(o => o.name?.trim())?.name?.trim() || '';
+    if (!defaultAttrName) {
+        for (const v of list) {
+            const keys = Object.keys(v.selections || {}).filter(Boolean);
+            if (keys.length > 0) {
+                defaultAttrName = keys[0];
+                break;
+            }
+        }
+    }
+    if (!defaultAttrName) defaultAttrName = 'Variante';
+
+    const normalizedVariants: ProductVariant[] = list.map((v, idx) => {
+        let sel: Record<string, string> = {};
+        if (v.selections && typeof v.selections === 'object') {
+            Object.entries(v.selections).forEach(([k, val]) => {
+                if (k && val !== undefined && val !== null && String(val).trim() !== '') {
+                    sel[k.trim()] = String(val).trim();
+                }
+            });
+        }
+        if (Object.keys(sel).length === 0) {
+            const fallbackLabel =
+                (v as any).name ||
+                (v as any).option ||
+                v.sku ||
+                `Variante ${idx + 1}`;
+            sel = { [defaultAttrName]: String(fallbackLabel).trim() };
+        }
+        return {
+            ...v,
+            selections: sel,
+            combinationKey: buildCombinationKeyStatic(sel)
+        };
+    });
+
+    // Construir mapa ordenado de atributos y valores reales presentes en todas las variantes
+    const attrOrder: string[] = [];
+    const attrValuesMap = new Map<string, Set<string>>();
+    const existingOptMeta = new Map<string, VariantOption>();
+
+    opts.forEach(o => {
+        const name = (o.name || '').trim();
+        if (!name) return;
+        existingOptMeta.set(name.toLowerCase(), o);
+        if (!attrValuesMap.has(name)) {
+            attrOrder.push(name);
+            attrValuesMap.set(name, new Set(o.values.map(val => String(val).trim()).filter(Boolean)));
+        } else {
+            const set = attrValuesMap.get(name)!;
+            o.values.forEach(val => {
+                if (val && String(val).trim()) set.add(String(val).trim());
+            });
+        }
+    });
+
+    normalizedVariants.forEach(v => {
+        Object.entries(v.selections || {}).forEach(([k, val]) => {
+            const cleanK = k.trim();
+            const cleanV = String(val || '').trim();
+            if (!cleanK || !cleanV) return;
+            // Buscar si ya existe la clave (case-insensitive)
+            const existingKey = attrOrder.find(ak => ak.toLowerCase() === cleanK.toLowerCase()) || cleanK;
+            if (!attrValuesMap.has(existingKey)) {
+                attrOrder.push(existingKey);
+                attrValuesMap.set(existingKey, new Set());
+            }
+            attrValuesMap.get(existingKey)!.add(cleanV);
+        });
+    });
+
+    const syncedOptions: VariantOption[] = attrOrder.map(name => {
+        const meta = existingOptMeta.get(name.toLowerCase());
+        return {
+            name,
+            values: Array.from(attrValuesMap.get(name) || []),
+            type: meta?.type || 'text',
+            ...(meta?.colorValues ? { colorValues: meta.colorValues } : {})
+        };
+    });
+
+    return { variants: normalizedVariants, variantOptions: syncedOptions };
 };
 
 interface ProductFormModalProps {
@@ -113,6 +239,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({ isOpen, onCl
 
     // --- STOCK ADJUSTMENT STATE ---
     const [showStockAdjustment, setShowStockAdjustment] = useState(false);
+
+    // --- DRAFTS DE OPCIONES DE VARIANTES (Evita perder texto escrito sin pulsar Enter) ---
+    const [optionDrafts, setOptionDrafts] = useState<Record<number, string>>({});
+    const lastInitKeyRef = useRef<string | null>(null);
 
     const [formData, setFormData] = useState<Product>({
         id: '',
@@ -148,10 +278,23 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({ isOpen, onCl
     }, [ean13]);
 
     useEffect(() => {
-        if (isOpen) {
+        if (!isOpen) {
+            lastInitKeyRef.current = null;
+            return;
+        }
+
+        const currentKey = product ? `edit:${product.id}` : 'new';
+        const isFirstOpenForProduct = lastInitKeyRef.current !== currentKey;
+
+        if (isFirstOpenForProduct) {
+            lastInitKeyRef.current = currentKey;
+            setOptionDrafts({});
             if (product) {
-                // Al editar, usamos la data ya hidratada (con stock de esta sede)
-                setFormData(JSON.parse(JSON.stringify(product)));
+                const cloned: Product = JSON.parse(JSON.stringify(product));
+                const synced = normalizeAndSyncVariants(cloned.variants, cloned.variantOptions);
+                cloned.variants = synced.variants;
+                cloned.variantOptions = synced.variantOptions;
+                setFormData(cloned);
             } else {
                 setFormData({
                     id: '',
@@ -173,8 +316,28 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({ isOpen, onCl
                 });
             }
             setActiveTab('info');
+        } else if (product && product.id === formData.id) {
+            // Si llegó la hidratación fresca de getProduct(id) para el mismo producto mientras el modal está abierto,
+            // actualizar únicamente stocks frescos sin pisar variantes nuevas ni cambiar de pestaña
+            setFormData(prev => {
+                const freshVarStockMap = new Map<string, number>();
+                (product.variants || []).forEach(fv => {
+                    if (fv.id) freshVarStockMap.set(fv.id, Number(fv.stock) || 0);
+                });
+                const updatedVariants = (prev.variants || []).map(v =>
+                    v.id && freshVarStockMap.has(v.id) ? { ...v, stock: freshVarStockMap.get(v.id)! } : v
+                );
+                return {
+                    ...prev,
+                    globalStock: product.globalStock ?? prev.globalStock,
+                    stock: updatedVariants.length > 0
+                        ? updatedVariants.reduce((acc, v) => acc + (Number(v.stock) || 0), 0)
+                        : (product.stock ?? prev.stock),
+                    variants: updatedVariants
+                };
+            });
         }
-    }, [isOpen, product, categories]);
+    }, [isOpen, product]);
 
     // --- SUMA VINCULADA: Sincronización automática de Stock ---
     useEffect(() => {
@@ -191,46 +354,48 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({ isOpen, onCl
 
     if (!isOpen) return null;
 
+    // Incorpora cualquier borrador escrito en los inputs de opciones antes de generar o guardar
+    const getOptionsWithFlushedDrafts = (baseOptions: VariantOption[]): VariantOption[] => {
+        return baseOptions.map((opt, idx) => {
+            const pending = (optionDrafts[idx] || '').trim();
+            if (!pending) return opt;
+            const extraParts = pending.split(',').map(s => s.trim()).filter(Boolean);
+            return {
+                ...opt,
+                values: Array.from(new Set([...opt.values, ...extraParts]))
+            };
+        });
+    };
+
     const handleSave = () => {
         if (!formData.title?.trim() || !formData.price) {
             alert('Nombre y precio son obligatorios');
             return;
         }
 
+        const optionsAfterDrafts = getOptionsWithFlushedDrafts(formData.variantOptions || []);
         let cleanedVariants = formData.variants || [];
-        let cleanedOptions = formData.variantOptions || [];
+        let cleanedOptions: VariantOption[] = [];
 
         // Si no quedan variantes en la tabla, vaciar completamente las opciones para no dejar variantes fantasma
         if (cleanedVariants.length === 0) {
             cleanedOptions = [];
         } else {
-            // Asegurar que las opciones solo contengan valores que realmente existan en las variantes guardadas
-            cleanedOptions = cleanedOptions
+            // Normalizar variantes y construir opciones garantizando que TODOS los valores de cleanedVariants estén incluidos
+            const synced = normalizeAndSyncVariants(cleanedVariants, optionsAfterDrafts);
+            cleanedVariants = synced.variants;
+            // Filtrar solo valores que realmente existan en al menos una variante guardada (pero incluyendo todas las variantes nuevas/manuales)
+            cleanedOptions = synced.variantOptions
                 .map(opt => ({
                     ...opt,
-                    values: opt.values.filter(val => cleanedVariants.some(v => v.selections && v.selections[opt.name] === val))
+                    values: opt.values.filter(val =>
+                        cleanedVariants.some(v => v.selections && v.selections[opt.name] === val)
+                    )
                 }))
                 .filter(opt => opt.values.length > 0);
-
-            // Si cleanedOptions quedó vacío pero hay variantes (ej. variantes manuales o creadas individualmente)
-            if (cleanedOptions.length === 0) {
-                const reconstructed: Record<string, Set<string>> = {};
-                cleanedVariants.forEach(v => {
-                    if (v.selections) {
-                        Object.entries(v.selections).forEach(([k, val]) => {
-                            if (!reconstructed[k]) reconstructed[k] = new Set();
-                            if (val) reconstructed[k].add(val);
-                        });
-                    }
-                });
-                cleanedOptions = Object.entries(reconstructed).map(([name, vals]) => ({
-                    name,
-                    values: Array.from(vals),
-                    type: 'text'
-                }));
-            }
         }
 
+        setOptionDrafts({});
         onSave({
             ...formData,
             variants: cleanedVariants,
@@ -247,9 +412,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({ isOpen, onCl
     };
 
     const updateOption = (idx: number, field: keyof VariantOption, value: any) => {
-        const newOptions = [...formData.variantOptions];
-        newOptions[idx] = { ...newOptions[idx], [field]: value };
-        setFormData(prev => ({ ...prev, variantOptions: newOptions }));
+        setFormData(prev => {
+            const newOptions = [...prev.variantOptions];
+            newOptions[idx] = { ...newOptions[idx], [field]: value };
+            return { ...prev, variantOptions: newOptions };
+        });
     };
 
     const removeOption = (idx: number) => {
@@ -309,35 +476,89 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({ isOpen, onCl
 
     // Llave canónica de una combinación
     const buildCombinationKey = (selections: Record<string, string>): string =>
-        Object.keys(selections)
-            .sort()
-            .map(k => `${k}:${selections[k]}`)
-            .join('|');
+        buildCombinationKeyStatic(selections);
 
     const generateVariants = () => {
-        // Filtrar y limpiar opciones válidas
-        const validOptions = formData.variantOptions
-            .map(opt => ({
-                ...opt,
-                name: opt.name.trim(),
-                values: Array.from(new Set(opt.values.map(v => v.trim()).filter(Boolean)))
-            }))
-            .filter(opt => opt.name !== '' && opt.values.length > 0);
+        // 1. Volcar cualquier texto pendiente en los inputs de atributos (sin obligar a pulsar Enter antes)
+        const flushedOptions = getOptionsWithFlushedDrafts(formData.variantOptions);
+        setOptionDrafts({});
+
+        // 2. Normalizar variantes actuales para no perder ninguna existente
+        const { variants: currentNormalizedVariants } = normalizeAndSyncVariants(formData.variants, flushedOptions);
+
+        // Determinar el primer atributo existente (para fusionar filas sin nombre o con el mismo nombre)
+        const primaryExistingAttrName =
+            flushedOptions.find(o => o.name.trim() !== '' && o.values.length > 0)?.name.trim() ||
+            (currentNormalizedVariants[0] ? Object.keys(currentNormalizedVariants[0].selections)[0] : '') ||
+            '';
+
+        // 3. Consolidar opciones: fusionar atributos duplicados (ej. dos filas "Tono") y rescatar valores
+        const consolidatedMap = new Map<string, VariantOption>();
+        const consolidatedOrder: string[] = [];
+
+        flushedOptions.forEach(opt => {
+            let name = opt.name.trim();
+            let vals = opt.values.map(v => v.trim()).filter(Boolean);
+
+            // Si el usuario creó una fila nueva con "+ Agregar Atributo" y escribió el valor en "Nombre" dejando valores vacíos,
+            // y ya existe un atributo principal, interpretarlo como un nuevo valor de ese atributo principal
+            if (name !== '' && vals.length === 0 && primaryExistingAttrName && name.toLowerCase() !== primaryExistingAttrName.toLowerCase()) {
+                vals = [name];
+                name = primaryExistingAttrName;
+            } else if (name === '' && vals.length > 0) {
+                name = primaryExistingAttrName || 'Variante';
+            }
+
+            if (!name || vals.length === 0) return;
+
+            const normKey = name.toLowerCase();
+            if (!consolidatedMap.has(normKey)) {
+                consolidatedOrder.push(normKey);
+                consolidatedMap.set(normKey, {
+                    ...opt,
+                    name,
+                    values: Array.from(new Set(vals))
+                });
+            } else {
+                const existingOpt = consolidatedMap.get(normKey)!;
+                existingOpt.values = Array.from(new Set([...existingOpt.values, ...vals]));
+            }
+        });
+
+        // 4. PRESERVAR TODAS LAS VARIANTES EXISTENTES:
+        // Incluir los valores de las variantes que ya están en la tabla para que agregar una nueva NUNCA borre las anteriores
+        currentNormalizedVariants.forEach(v => {
+            Object.entries(v.selections || {}).forEach(([k, val]) => {
+                const cleanK = k.trim();
+                const cleanV = String(val || '').trim();
+                if (!cleanK || !cleanV) return;
+                const normKey = cleanK.toLowerCase();
+                if (!consolidatedMap.has(normKey)) {
+                    consolidatedOrder.push(normKey);
+                    consolidatedMap.set(normKey, {
+                        name: cleanK,
+                        values: [cleanV],
+                        type: 'text'
+                    });
+                } else {
+                    const existingOpt = consolidatedMap.get(normKey)!;
+                    if (!existingOpt.values.some(ev => ev.toLowerCase() === cleanV.toLowerCase())) {
+                        existingOpt.values = [...existingOpt.values, cleanV];
+                    }
+                }
+            });
+        });
+
+        const validOptions = consolidatedOrder.map(k => consolidatedMap.get(k)!).filter(o => o.name !== '' && o.values.length > 0);
 
         if (validOptions.length === 0) {
-            if (formData.variants.length > 0) {
-                if (window.confirm('No hay atributos válidos con valores. ¿Deseas eliminar las variantes actuales?')) {
-                    setFormData(prev => ({ ...prev, variants: [], variantOptions: [] }));
-                }
-            } else {
-                alert('Ingresa al menos un atributo con su nombre y al menos un valor para generar combinaciones.');
-            }
+            alert('Ingresa al menos un atributo con su nombre y al menos un valor para generar combinaciones.');
             return;
         }
 
         // Mapa de variantes existentes para preservar datos (precio, oferta, stock, sku, imagen, barcode, id)
         const existingMap = new Map<string, ProductVariant>();
-        formData.variants.forEach(v => {
+        currentNormalizedVariants.forEach(v => {
             const key = v.combinationKey ?? buildCombinationKey(v.selections);
             existingMap.set(key, v);
             existingMap.set(key.toLowerCase(), v);
@@ -380,45 +601,70 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({ isOpen, onCl
             ], []);
         };
 
-        const mergedVariants = generate(0, {});
+        const generatedVariants = generate(0, {});
+
+        // Garantizar que ninguna variante previa con ID propio se pierda si tenía estructura manual distinta
+        const generatedIds = new Set(generatedVariants.map(v => v.id));
+        const generatedKeys = new Set(generatedVariants.map(v => (v.combinationKey || buildCombinationKey(v.selections)).toLowerCase()));
+        const preservedExtra = currentNormalizedVariants.filter(
+            v => !generatedIds.has(v.id) && !generatedKeys.has((v.combinationKey || buildCombinationKey(v.selections)).toLowerCase())
+        );
+
+        const finalVariants = [...preservedExtra, ...generatedVariants];
         setFormData(prev => ({
             ...prev,
             variantOptions: validOptions,
-            variants: mergedVariants
+            variants: finalVariants
         }));
     };
 
     const handleAddManualVariant = () => {
-        const initialSelections: Record<string, string> = {};
-        formData.variantOptions.forEach(opt => {
-            if (opt.name && opt.values.length > 0) {
-                initialSelections[opt.name] = opt.values[0];
-            } else if (opt.name) {
-                initialSelections[opt.name] = 'Opción';
+        setFormData(prev => {
+            const { variants: currentVars, variantOptions: currentOpts } = normalizeAndSyncVariants(prev.variants, prev.variantOptions);
+            const nextIndex = currentVars.length + 1;
+            const initialSelections: Record<string, string> = {};
+
+            if (currentOpts.length > 0) {
+                currentOpts.forEach((opt, idx) => {
+                    const attrName = opt.name.trim() || 'Variante';
+                    if (idx === 0) {
+                        // Generar un valor único para que no colisione con la primera variante existente
+                        let candidate = `Opción ${nextIndex}`;
+                        let counter = nextIndex;
+                        while (opt.values.some(v => v.toLowerCase() === candidate.toLowerCase())) {
+                            counter++;
+                            candidate = `Opción ${counter}`;
+                        }
+                        initialSelections[attrName] = candidate;
+                    } else {
+                        initialSelections[attrName] = opt.values[0] || `Opción ${nextIndex}`;
+                    }
+                });
+            } else {
+                initialSelections['Variante'] = `Variante ${nextIndex}`;
             }
+
+            const key = buildCombinationKey(initialSelections);
+            const newV: ProductVariant = {
+                id: generateId(),
+                combinationKey: key,
+                sku: `${prev.code ? prev.code + '-' : ''}${Object.values(initialSelections).join('-')}`,
+                selections: initialSelections,
+                price: prev.price,
+                salePrice: prev.salePrice,
+                stock: 0,
+                branchStock: {},
+                image: ''
+            };
+
+            const nextVariants = [...currentVars, newV];
+            const synced = normalizeAndSyncVariants(nextVariants, currentOpts);
+            return {
+                ...prev,
+                variants: synced.variants,
+                variantOptions: synced.variantOptions
+            };
         });
-
-        if (Object.keys(initialSelections).length === 0) {
-            initialSelections['Variante'] = `Variante ${formData.variants.length + 1}`;
-        }
-
-        const key = buildCombinationKey(initialSelections);
-        const newV: ProductVariant = {
-            id: generateId(),
-            combinationKey: key,
-            sku: `${formData.code ? formData.code + '-' : ''}${Object.values(initialSelections).join('-')}`,
-            selections: initialSelections,
-            price: formData.price,
-            salePrice: formData.salePrice,
-            stock: 0,
-            branchStock: {},
-            image: ''
-        };
-
-        setFormData(prev => ({
-            ...prev,
-            variants: [...prev.variants, newV]
-        }));
     };
 
     const removeVariant = (idx: number) => {
@@ -1070,6 +1316,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({ isOpen, onCl
                                         <OptionValuesTagInput
                                             values={opt.values}
                                             onChange={newVals => updateOption(idx, 'values', newVals)}
+                                            draft={optionDrafts[idx] || ''}
+                                            onDraftChange={val => setOptionDrafts(prev => ({ ...prev, [idx]: val }))}
                                         />
                                         <button
                                             type="button"
@@ -1131,6 +1379,21 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({ isOpen, onCl
                                                                         const updated = [...formData.variants];
                                                                         updated[idx] = { ...v, selections: newSelections, combinationKey: newKey };
                                                                         setFormData(prev => ({ ...prev, variants: updated }));
+                                                                    }}
+                                                                    onBlur={() => {
+                                                                        setFormData(prev => {
+                                                                            const synced = normalizeAndSyncVariants(prev.variants, prev.variantOptions);
+                                                                            return {
+                                                                                ...prev,
+                                                                                variants: synced.variants,
+                                                                                variantOptions: synced.variantOptions.map(opt => ({
+                                                                                    ...opt,
+                                                                                    values: opt.values.filter(ov =>
+                                                                                        synced.variants.some(sv => sv.selections && sv.selections[opt.name] === ov)
+                                                                                    )
+                                                                                })).filter(opt => opt.values.length > 0)
+                                                                            };
+                                                                        });
                                                                     }}
                                                                 />
                                                             </span>
@@ -1334,6 +1597,21 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({ isOpen, onCl
                                                                                 const updated = [...formData.variants];
                                                                                 updated[idx] = { ...v, selections: newSelections, combinationKey: newKey };
                                                                                 setFormData(prev => ({ ...prev, variants: updated }));
+                                                                            }}
+                                                                            onBlur={() => {
+                                                                                setFormData(prev => {
+                                                                                    const synced = normalizeAndSyncVariants(prev.variants, prev.variantOptions);
+                                                                                    return {
+                                                                                        ...prev,
+                                                                                        variants: synced.variants,
+                                                                                        variantOptions: synced.variantOptions.map(opt => ({
+                                                                                            ...opt,
+                                                                                            values: opt.values.filter(ov =>
+                                                                                                synced.variants.some(sv => sv.selections && sv.selections[opt.name] === ov)
+                                                                                            )
+                                                                                        })).filter(opt => opt.values.length > 0)
+                                                                                    };
+                                                                                });
                                                                             }}
                                                                         />
                                                                     </span>

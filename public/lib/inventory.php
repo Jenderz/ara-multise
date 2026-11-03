@@ -16,17 +16,57 @@ function handleAdjustStock($pdo, $input, $branchId)
         jsonResponse(['error' => 'ID de producto requerido'], 400);
     }
 
+    // BLINDAJE DE INVENTARIO: Validar tipo de movimiento en lista blanca
+    $allowedTypes = ['entry', 'exit', 'adjustment', 'sale', 'return', 'shrinkage', 'damage', 'transfer_in', 'transfer_out'];
+    $reqType = strval($p['type'] ?? '');
+    if (!in_array($reqType, $allowedTypes, true)) {
+        jsonResponse(['error' => 'Tipo de movimiento de inventario inválido: ' . $reqType], 400);
+    }
+
+    $rawAmount = intval($p['amount'] ?? 0);
+    if ($reqType !== 'adjustment' && $rawAmount <= 0) {
+        jsonResponse(['error' => 'La cantidad debe ser mayor a cero.'], 400);
+    }
+    if ($reqType === 'adjustment' && $rawAmount < 0) {
+        jsonResponse(['error' => 'El conteo físico no puede ser negativo.'], 400);
+    }
+    if (empty(trim(strval($p['reference'] ?? '')))) {
+        jsonResponse(['error' => 'El motivo o referencia del ajuste/merma es obligatorio.'], 400);
+    }
+
+    // Consultar si se permite stock negativo en configuración
+    $allowNegativeStock = false;
+    try {
+        $stmtSet = $pdo->prepare("SELECT setting_value FROM `settings` WHERE setting_key = 'allowNegativeStock' OR setting_key = 'allow_negative_stock' LIMIT 1");
+        $stmtSet->execute();
+        $val = $stmtSet->fetchColumn();
+        if ($val !== false) {
+            $allowNegativeStock = filter_var($val, FILTER_VALIDATE_BOOLEAN);
+        }
+    } catch (Exception $ignore) {}
+
     $pdo->beginTransaction();
     try {
+        // Prevención de doble clic / reintentos duplicados (ventana de 8 segundos para el mismo producto, sede, tipo, monto y referencia)
+        $recentCutoff = (time() - 8) * 1000;
+        $dupStmt = $pdo->prepare("SELECT id, stock_after FROM `product_movements` WHERE product_id = ? AND branch_id = ? AND type = ? AND amount = ? AND reference LIKE ? AND date >= ? LIMIT 1");
+        $dupStmt->execute([$targetProdId, $targetBid, $reqType, $rawAmount, strval($p['reference'] ?? '') . '%', $recentCutoff]);
+        $dupRow = $dupStmt->fetch(PDO::FETCH_ASSOC);
+        if ($dupRow && $reqType !== 'adjustment') { // el conteo físico es idempotente por naturaleza (fija un valor absoluto)
+            $pdo->rollBack();
+            jsonResponse(['status' => 'success', 'stock' => intval($dupRow['stock_after']), 'deduplicated' => true]);
+        }
+
         $pdo->prepare("INSERT IGNORE INTO `inventory` (product_id, branch_id, stock, updated_at) VALUES (?, ?, 0, ?)")
             ->execute([$targetProdId, $targetBid, time()]);
 
-        if ($p['type'] === 'adjustment') {
+        $stmtCur = $pdo->prepare("SELECT `stock` FROM `inventory` WHERE `product_id` = ? AND `branch_id` = ? FOR UPDATE");
+        $stmtCur->execute([$targetProdId, $targetBid]);
+        $before = intval($stmtCur->fetchColumn() ?: 0);
+
+        if ($reqType === 'adjustment') {
             // Ajuste por conteo físico directo: fija el stock exactamente a la cantidad contada
-            $newStock = max(0, intval($p['amount']));
-            $stmtCur = $pdo->prepare("SELECT `stock` FROM `inventory` WHERE `product_id` = ? AND `branch_id` = ? FOR UPDATE");
-            $stmtCur->execute([$targetProdId, $targetBid]);
-            $before = intval($stmtCur->fetchColumn() ?: 0);
+            $newStock = max(0, $rawAmount);
             $diff = $newStock - $before;
 
             $pdo->prepare("UPDATE `inventory` SET `stock` = ?, `updated_at` = ? WHERE `product_id` = ? AND `branch_id` = ?")
@@ -37,17 +77,20 @@ function handleAdjustStock($pdo, $input, $branchId)
             $refStr = $p['reference'] . " (Conteo Físico: $before -> $newStock)";
             $movType = 'adjustment';
         } else {
-            $mod = ($p['type'] === 'entry' || $p['type'] === 'transfer_in' || $p['type'] === 'return') ? intval($p['amount']) : -intval($p['amount']);
+            $isEntry = in_array($reqType, ['entry', 'transfer_in', 'return'], true);
+            $mod = $isEntry ? $rawAmount : -$rawAmount;
+
+            if (!$isEntry && !$allowNegativeStock && $before < $rawAmount) {
+                throw new Exception("Stock insuficiente para registrar la salida/merma. Disponible: {$before}, Solicitado: {$rawAmount}");
+            }
 
             $pdo->prepare("UPDATE `inventory` SET `stock` = `stock` + ?, `updated_at` = ? WHERE `product_id` = ? AND `branch_id` = ?")
                 ->execute([$mod, time(), $targetProdId, $targetBid]);
 
-            $stmtAfter = $pdo->prepare("SELECT `stock` FROM `inventory` WHERE `product_id` = ? AND `branch_id` = ?");
-            $stmtAfter->execute([$targetProdId, $targetBid]);
-            $after = intval($stmtAfter->fetchColumn() ?: 0);
-            $loggedAmount = intval($p['amount']);
-            $refStr = $p['reference'];
-            $movType = $p['type'];
+            $after = $before + $mod;
+            $loggedAmount = $rawAmount;
+            $refStr = $p['reference'] . " (Stock: $before -> $after)";
+            $movType = $reqType;
         }
 
         // --- SINCRONIZACIÓN ATÓMICA PADRE-VARIANTE ---
@@ -168,10 +211,29 @@ function handleTransferStock($pdo, $input)
             throw new Exception("Error crítico: El stock de origen cambió concurrentemente durante el traspaso.");
         }
 
-        // Si es una variante, ajustar también el stock consolidado del padre en la sede origen
+        // Si es una variante, recalcular el stock consolidado real del padre en la sede origen y destino
+        $parentVarIds = [];
         if (!empty($originalParentId) && $originalParentId !== $normId) {
-            $pdo->prepare("UPDATE `inventory` SET `stock` = `stock` - ?, `updated_at` = ? WHERE `product_id` = ? AND `branch_id` = ?")
-                ->execute([$p['amount'], time(), $originalParentId, $p['fromBranchId']]);
+            $stmtPV = $pdo->prepare("SELECT variants FROM `products` WHERE id = ? LIMIT 1");
+            $stmtPV->execute([$originalParentId]);
+            $rawPV = $stmtPV->fetchColumn();
+            if ($rawPV) {
+                $arrPV = safeJsonDecode($rawPV);
+                if (is_array($arrPV)) {
+                    $parentVarIds = array_values(array_filter(array_column($arrPV, 'id')));
+                }
+            }
+            if (!empty($parentVarIds)) {
+                $ph = implode(',', array_fill(0, count($parentVarIds), '?'));
+                $sumOriginStmt = $pdo->prepare("SELECT COALESCE(SUM(stock), 0) FROM `inventory` WHERE branch_id = ? AND product_id IN ($ph)");
+                $sumOriginStmt->execute(array_merge([$p['fromBranchId']], $parentVarIds));
+                $originParentSum = intval($sumOriginStmt->fetchColumn() ?: 0);
+                $pdo->prepare("INSERT INTO `inventory` (product_id, branch_id, stock, updated_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE `stock` = VALUES(`stock`), `updated_at` = VALUES(`updated_at`)")
+                    ->execute([$originalParentId, $p['fromBranchId'], $originParentSum, time()]);
+            } else {
+                $pdo->prepare("UPDATE `inventory` SET `stock` = `stock` - ?, `updated_at` = ? WHERE `product_id` = ? AND `branch_id` = ?")
+                    ->execute([$p['amount'], time(), $originalParentId, $p['fromBranchId']]);
+            }
         }
 
         // 2. Construir Referencia Detallada (Incluyendo Variante)
@@ -190,10 +252,19 @@ function handleTransferStock($pdo, $input)
         $pdo->prepare("INSERT INTO `inventory` (product_id, branch_id, stock, updated_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE `stock` = `stock` + VALUES(`stock`), `updated_at` = VALUES(`updated_at`)")
             ->execute([(string)$p['productId'], $p['toBranchId'], $p['amount'], time()]);
 
-        // Si es una variante, sumar también al consolidado del padre en la sede destino
+        // Si es una variante, recalcular también el consolidado real del padre en la sede destino
         if (!empty($originalParentId) && $originalParentId !== $normId) {
-            $pdo->prepare("INSERT INTO `inventory` (product_id, branch_id, stock, updated_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE `stock` = `stock` + VALUES(`stock`), `updated_at` = VALUES(`updated_at`)")
-                ->execute([(string)$originalParentId, $p['toBranchId'], $p['amount'], time()]);
+            if (!empty($parentVarIds)) {
+                $ph = implode(',', array_fill(0, count($parentVarIds), '?'));
+                $sumDestStmt = $pdo->prepare("SELECT COALESCE(SUM(stock), 0) FROM `inventory` WHERE branch_id = ? AND product_id IN ($ph)");
+                $sumDestStmt->execute(array_merge([$p['toBranchId']], $parentVarIds));
+                $destParentSum = intval($sumDestStmt->fetchColumn() ?: 0);
+                $pdo->prepare("INSERT INTO `inventory` (product_id, branch_id, stock, updated_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE `stock` = VALUES(`stock`), `updated_at` = VALUES(`updated_at`)")
+                    ->execute([(string)$originalParentId, $p['toBranchId'], $destParentSum, time()]);
+            } else {
+                $pdo->prepare("INSERT INTO `inventory` (product_id, branch_id, stock, updated_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE `stock` = `stock` + VALUES(`stock`), `updated_at` = VALUES(`updated_at`)")
+                    ->execute([(string)$originalParentId, $p['toBranchId'], $p['amount'], time()]);
+            }
         }
 
         // Obtener stock final destino para el log
@@ -434,5 +505,164 @@ function handleStockBreakdown($pdo)
     $stmt = $pdo->prepare($sql);
     $stmt->execute($idsToMatch);
     jsonResponse($stmt->fetchAll(PDO::FETCH_ASSOC));
+}
+
+/**
+ * AUDITORÍA DE SALUD DE INVENTARIO (Diagnóstico Senior):
+ * 1. Detecta órdenes completadas donde stock_deducted = 0 (y desglosa exactamente qué productos y cuántas unidades no se descontaron).
+ * 2. Detecta padres con variantes cuyo stock consolidado en `inventory` no coincide con la suma de sus variantes.
+ * 3. Permite reparar automáticamente el stock consolidado de los padres sin alterar las variantes.
+ */
+function handleGetInventoryAudit($pdo, $branchId)
+{
+    $authUser = getAuthUser($pdo);
+    if (!$authUser) {
+        jsonResponse(['error' => 'No autorizado.'], 401);
+    }
+
+    // 1. Órdenes completadas sin descuento de stock (stock_deducted = 0)
+    $sqlOrders = "SELECT id, branch_id, customer_name, total, delivery_method, seller_name, `date`, items 
+                  FROM `orders` 
+                  WHERE `status` = 'completed' AND `stock_deducted` = 0 
+                  ORDER BY `date` DESC LIMIT 200";
+    $stmtOrd = $pdo->query($sqlOrders);
+    $undeductedOrders = [];
+    $affectedProductsMap = [];
+
+    while ($ord = $stmtOrd->fetch(PDO::FETCH_ASSOC)) {
+        $items = safeJsonDecode($ord['items'] ?? '[]');
+        $parsedItems = [];
+        if (is_array($items)) {
+            foreach ($items as $it) {
+                $pid = strval($it['productId'] ?? '');
+                if (empty($pid) || str_starts_with($pid, 'manual-') || str_starts_with($pid, 'custom')) continue;
+                $vid = !empty($it['variantId']) ? strval($it['variantId']) : '';
+                $targetId = $vid !== '' ? $vid : $pid;
+                $qty = max(1, intval($it['quantity'] ?? 1));
+                $title = $it['productTitle'] ?? $pid;
+                $sku = $it['variantSku'] ?? '';
+                $bid = intval($ord['branch_id'] ?: 1);
+
+                $parsedItems[] = [
+                    'productId' => $pid,
+                    'variantId' => $vid,
+                    'targetId' => $targetId,
+                    'title' => $title,
+                    'sku' => $sku,
+                    'quantity' => $qty
+                ];
+
+                $key = $targetId . '_' . $bid;
+                if (!isset($affectedProductsMap[$key])) {
+                    $affectedProductsMap[$key] = [
+                        'targetId' => $targetId,
+                        'productId' => $pid,
+                        'variantId' => $vid,
+                        'branchId' => $bid,
+                        'title' => $title,
+                        'sku' => $sku,
+                        'undeductedUnits' => 0,
+                        'orderIds' => []
+                    ];
+                }
+                $affectedProductsMap[$key]['undeductedUnits'] += $qty;
+                $affectedProductsMap[$key]['orderIds'][] = $ord['id'];
+            }
+        }
+
+        $undeductedOrders[] = [
+            'id' => $ord['id'],
+            'branchId' => intval($ord['branch_id'] ?: 1),
+            'customerName' => $ord['customer_name'],
+            'total' => floatval($ord['total']),
+            'deliveryMethod' => $ord['delivery_method'],
+            'sellerName' => $ord['seller_name'],
+            'date' => intval($ord['date']),
+            'items' => $parsedItems
+        ];
+    }
+
+    // Enriquecer con el stock actual en BD para cada producto afectado
+    $stmtStk = $pdo->prepare("SELECT stock FROM `inventory` WHERE product_id = ? AND branch_id = ?");
+    foreach ($affectedProductsMap as &$ap) {
+        $stmtStk->execute([$ap['targetId'], $ap['branchId']]);
+        $cur = $stmtStk->fetchColumn();
+        $ap['currentStockInDb'] = $cur !== false ? intval($cur) : 0;
+    }
+    unset($ap);
+
+    // 2. Verificar y auto-sincronizar coherencia Padre = Suma de Variantes en sedes activas
+    $parentMismatchesFixed = 0;
+    // La auditoría es de SOLO LECTURA por defecto; la reparación requiere ?repair=1 y rol admin/master
+    $doRepair = (($_GET['repair'] ?? '') === '1') && in_array($authUser['role'] ?? '', ['admin', 'master'], true);
+    $branchesActive = $pdo->query("SELECT id FROM `branches` WHERE is_active = 1")->fetchAll(PDO::FETCH_COLUMN);
+    if (!empty($branchesActive)) {
+        $prodsWithVars = $pdo->query("SELECT id, variants FROM `products` WHERE variants IS NOT NULL AND variants != '' AND variants != '[]'")->fetchAll(PDO::FETCH_ASSOC);
+        $upsertParentStmt = $pdo->prepare("INSERT INTO `inventory` (product_id, branch_id, stock, updated_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE `stock` = VALUES(`stock`), `updated_at` = VALUES(`updated_at`)");
+
+        foreach ($prodsWithVars as $pwv) {
+            $vars = safeJsonDecode($pwv['variants']);
+            if (!is_array($vars) || empty($vars)) continue;
+            $vIds = array_values(array_filter(array_column($vars, 'id')));
+            if (empty($vIds)) continue;
+
+            $ph = implode(',', array_fill(0, count($vIds), '?'));
+            $sumVarStmt = $pdo->prepare("SELECT COALESCE(SUM(stock), 0) FROM `inventory` WHERE branch_id = ? AND product_id IN ($ph)");
+
+            foreach ($branchesActive as $bid) {
+                $bid = intval($bid);
+                $sumVarStmt->execute(array_merge([$bid], $vIds));
+                $realVarSum = intval($sumVarStmt->fetchColumn() ?: 0);
+
+                $stmtStk->execute([$pwv['id'], $bid]);
+                $parentCur = $stmtStk->fetchColumn();
+                if ($parentCur === false || intval($parentCur) !== $realVarSum) {
+                    if ($doRepair) { $upsertParentStmt->execute([$pwv['id'], $bid, $realVarSum, time()]); }
+                    $parentMismatchesFixed++;
+                }
+            }
+        }
+    }
+
+    jsonResponse([
+        'undeductedOrdersCount' => count($undeductedOrders),
+        'undeductedOrders' => $undeductedOrders,
+        'affectedProducts' => array_values($affectedProductsMap),
+        'parentMismatchesFixed' => $parentMismatchesFixed,
+        'parentRepaired' => $doRepair
+    ]);
+}
+
+/**
+ * Permite marcar una orden histórica (o varias) con stock_deducted = 1 una vez que el administrador
+ * ya verificó y ajustó el conteo físico en tienda, sin volver a restar stock doblemente.
+ */
+function handleAcknowledgeAuditOrder($pdo, $input)
+{
+    $authUser = getAuthUser($pdo);
+    if (!$authUser) {
+        jsonResponse(['error' => 'No autorizado.'], 401);
+    }
+
+    $orderIds = [];
+    if (!in_array($authUser['role'] ?? '', ['admin', 'master'], true)) {
+        jsonResponse(['error' => 'Solo un administrador puede conciliar pedidos de auditoría.'], 403);
+    }
+    if (!empty($input['orderIds']) && is_array($input['orderIds'])) {
+        $orderIds = array_values(array_filter(array_map('strval', $input['orderIds'])));
+    } elseif (!empty($input['orderId'])) {
+        $orderIds = [strval($input['orderId'])];
+    }
+
+    if (empty($orderIds)) {
+        jsonResponse(['error' => 'ID de orden requerido'], 400);
+    }
+
+    $ph = implode(',', array_fill(0, count($orderIds), '?'));
+    $stmt = $pdo->prepare("UPDATE `orders` SET `stock_deducted` = 1 WHERE `status` = 'completed' AND `stock_deducted` = 0 AND `id` IN ($ph)");
+    $stmt->execute($orderIds);
+    $updated = $stmt->rowCount();
+
+    jsonResponse(['status' => 'success', 'acknowledged' => $updated]);
 }
 ?>

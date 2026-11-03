@@ -231,7 +231,18 @@ export const OrdersModule = ({ updateOrder, settings }: any) => {
 
             {viewingReceipt && <ReceiptModal order={viewingReceipt} settings={settings} onClose={() => setViewingReceipt(null)} />}
             {viewingOrder && <OrderDetailsModal order={viewingOrder} onClose={() => setViewingOrder(null)} />}
-            {editingOrder && <OrderEditModal order={editingOrder} onSave={async (o: Order) => { await updateOrder(o); setEditingOrder(null); loadOrders(); }} onClose={() => setEditingOrder(null)} />}
+            {editingOrder && (
+                <OrderEditModal
+                    order={editingOrder}
+                    onSave={async (o: Order) => {
+                        const isCompleting = o.status === 'completed' && editingOrder.status !== 'completed';
+                        await updateOrder(o, isCompleting);
+                        setEditingOrder(null);
+                        loadOrders();
+                    }}
+                    onClose={() => setEditingOrder(null)}
+                />
+            )}
             {completingOrder && (
                 <BranchSelectionModal
                     branches={branches}

@@ -26,8 +26,10 @@ function handleBatchWrite($pdo, $input, $branchId) {
             images=VALUES(images), category=VALUES(category), extra_categories=VALUES(extra_categories), is_visible=VALUES(is_visible), is_featured=VALUES(is_featured), 
             variant_options=VALUES(variant_options), variants=VALUES(variants), track_stock=VALUES(track_stock), min_stock=VALUES(min_stock), barcode_ean=VALUES(barcode_ean)");
             
-            // Preparar statement para inventario (usado tanto para padre como variantes)
+            // Preparar statements para inventario y auditoría de movimientos
+            $stockCheckStmt = $pdo->prepare("SELECT stock FROM `inventory` WHERE product_id = ? AND branch_id = ? FOR UPDATE");
             $stockStmt = $pdo->prepare("INSERT INTO `inventory` (product_id, branch_id, stock, updated_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE stock = VALUES(stock), updated_at = VALUES(updated_at)");
+            $movStmt = $pdo->prepare("INSERT INTO `product_movements` (id, product_id, branch_id, user_id, user_name, type, amount, stock_after, reference, date) VALUES (?,?,?,?,?,?,?,?,?,?)");
 
             foreach ($items as $p) {
                 // Sanitización Blindada para evitar doble encoding
@@ -65,41 +67,78 @@ function handleBatchWrite($pdo, $input, $branchId) {
                 
                 // 1. Insertar stock del PADRE y VARIANTES solo si hay una sede activa seleccionada (branchId > 0) o branchStock explícito
                 if ($branchId > 0) {
-                    if (isset($p['stock'])) {
-                        $stockStmt->execute([$p['id'], $branchId, intval($p['stock']), time()]);
+                    $hasVarList = (!empty($p['variants']) && is_array($p['variants']));
+                    if (isset($p['stock']) && !$hasVarList) {
+                        $newStk = max(0, intval($p['stock']));
+                        $stockCheckStmt->execute([$p['id'], $branchId]);
+                        $oldStk = $stockCheckStmt->fetchColumn();
+                        $stockStmt->execute([$p['id'], $branchId, $newStk, time()]);
+                        if ($oldStk === false && $newStk > 0) {
+                            $movStmt->execute([generateUniqueId(), $p['id'], $branchId, $authUser['id'] ?? 'system', $authUser['name'] ?? 'Importador', 'entry', $newStk, $newStk, 'Importación Masiva (Inicial)', time() * 1000]);
+                        } else if ($oldStk !== false && intval($oldStk) !== $newStk) {
+                            $diff = $newStk - intval($oldStk);
+                            $movStmt->execute([generateUniqueId(), $p['id'], $branchId, $authUser['id'] ?? 'system', $authUser['name'] ?? 'Importador', 'adjustment', abs($diff), $newStk, "Importación Masiva ($oldStk -> $newStk)", time() * 1000]);
+                        }
                     }
 
-                    if (!empty($p['variants']) && is_array($p['variants'])) {
+                    if ($hasVarList) {
+                        $sumVarStock = 0;
                         foreach ($p['variants'] as $variant) {
                             if (isset($variant['id'])) {
-                                $vStock = isset($variant['stock']) ? intval($variant['stock']) : 0;
-                                $stockStmt->execute([$variant['id'], $branchId, $vStock, time()]);
+                                $vId = (string)$variant['id'];
+                                if (!isset($variant['stock'])) { $stockCheckStmt->execute([$vId, $branchId]); $keepStk = $stockCheckStmt->fetchColumn(); $sumVarStock += ($keepStk !== false ? intval($keepStk) : 0); continue; } // Sin dato de stock en la importación: no tocar la cantidad existente
+                                $vStock = max(0, intval($variant['stock']));
+                                $sumVarStock += $vStock;
+                                $stockCheckStmt->execute([$vId, $branchId]);
+                                $oldVStk = $stockCheckStmt->fetchColumn();
+                                $stockStmt->execute([$vId, $branchId, $vStock, time()]);
+                                if ($oldVStk === false && $vStock > 0) {
+                                    $movStmt->execute([generateUniqueId(), $vId, $branchId, $authUser['id'] ?? 'system', $authUser['name'] ?? 'Importador', 'entry', $vStock, $vStock, 'Importación Masiva Variante (Inicial)', time() * 1000]);
+                                } else if ($oldVStk !== false && intval($oldVStk) !== $vStock) {
+                                    $diff = $vStock - intval($oldVStk);
+                                    $movStmt->execute([generateUniqueId(), $vId, $branchId, $authUser['id'] ?? 'system', $authUser['name'] ?? 'Importador', 'adjustment', abs($diff), $vStock, "Importación Masiva Variante ($oldVStk -> $vStock)", time() * 1000]);
+                                }
                             }
                         }
+                        $stockStmt->execute([$p['id'], $branchId, $sumVarStock, time()]);
                     }
                 } else if (!empty($p['branchStock']) && is_array($p['branchStock'])) {
                     foreach ($p['branchStock'] as $bId => $bStk) {
                         $bId = intval($bId);
                         if ($bId > 0) {
-                            $stockStmt->execute([$p['id'], $bId, intval($bStk), time()]);
+                            $stockStmt->execute([$p['id'], $bId, max(0, intval($bStk)), time()]);
                         }
                     }
                 }
             }
         }
         elseif ($type === 'inventory') {
-            // Importación explícita de tabla de inventario (Multisede) - Sanitizar que branch_id sea > 0
+            // Importación explícita de tabla de inventario (Multisede) - Auditar cambios en Kardex
+            $chkStmt = $pdo->prepare("SELECT stock FROM `inventory` WHERE product_id = ? AND branch_id = ? FOR UPDATE");
             $stmt = $pdo->prepare("INSERT INTO `inventory` (product_id, branch_id, stock, updated_at) VALUES (:pid, :bid, :st, :ua) ON DUPLICATE KEY UPDATE stock=VALUES(stock), updated_at=VALUES(updated_at)");
+            $movStmt = $pdo->prepare("INSERT INTO `product_movements` (id, product_id, branch_id, user_id, user_name, type, amount, stock_after, reference, date) VALUES (?,?,?,?,?,?,?,?,?,?)");
             foreach($items as $inv) {
                 $targetBid = (!empty($inv['branch_id']) && intval($inv['branch_id']) > 0) ? intval($inv['branch_id']) : 0;
                 // No inventar stock en la sede 1: saltar filas sin branch_id válido
                 if ($targetBid <= 0) { $skipped++; continue; }
+                $pid = strval($inv['product_id'] ?? '');
+                if ($pid === '') { $skipped++; continue; }
+                $newStk = max(0, intval($inv['stock'] ?? 0));
+
+                $chkStmt->execute([$pid, $targetBid]);
+                $oldStk = $chkStmt->fetchColumn();
+
                 $stmt->execute([
-                    ':pid' => $inv['product_id'],
+                    ':pid' => $pid,
                     ':bid' => $targetBid,
-                    ':st' => $inv['stock'],
+                    ':st' => $newStk,
                     ':ua' => $inv['updated_at'] ?? time()
                 ]);
+
+                if ($oldStk !== false && intval($oldStk) !== $newStk) {
+                    $diff = $newStk - intval($oldStk);
+                    $movStmt->execute([generateUniqueId(), $pid, $targetBid, $authUser['id'] ?? 'system', $authUser['name'] ?? 'Restauración', 'adjustment', abs($diff), $newStk, "Restauración de Inventario ($oldStk -> $newStk)", time() * 1000]);
+                }
             }
         }
         elseif ($type === 'product_movements') {
