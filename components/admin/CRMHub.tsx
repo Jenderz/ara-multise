@@ -69,16 +69,7 @@ export const CRMHub: React.FC<CRMHubProps> = ({ orders, crmState, onRefreshCrmSt
             {/* Cabecera del Hub CRM */}
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 shrink-0">
                 <div>
-                    <div className="flex items-center gap-2">
-                        <h2 className="text-2xl font-bold dark:text-white">CRM WhatsApp</h2>
-                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                            crmSettings.crm_tier === 'ai'
-                                ? 'bg-blue-100 text-ios-blue dark:bg-blue-900/30 dark:text-blue-300'
-                                : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
-                        }`}>
-                            {crmSettings.crm_tier === 'ai' ? 'Atención 24/7' : 'WhatsApp Conectado'}
-                        </span>
-                    </div>
+                    <h2 className="text-2xl font-bold dark:text-white">CRM WhatsApp</h2>
                     <p className="text-xs text-gray-500">
                         Bandeja en vivo, presupuestos oficiales y base de clientes conectada.
                     </p>
