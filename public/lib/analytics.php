@@ -34,11 +34,33 @@ function araComputeGrowthPct($current, $previous)
     return round((($curr - $prev) / abs($prev)) * 100, 2);
 }
 
-function araParsePaymentBreakdown($paymentMethod, $orderTotal)
+function araParsePaymentBreakdown($paymentMethod, $orderTotal, $orderRow = null)
 {
     $methodStr = trim(strval($paymentMethod ?: 'Otros'));
     $total = floatval($orderTotal);
     $result = [];
+
+    if (is_array($orderRow) && (floatval($orderRow['credit_amount_usd'] ?? 0) > 0.009 || !empty($orderRow['credit_account_id']))) {
+        $credAmt = min($total, max(0.0, floatval($orderRow['credit_amount_usd'] ?? 0)));
+        $cashAmt = min(max(0.0, $total - $credAmt), max(0.0, floatval($orderRow['cash_paid_usd'] ?? 0)));
+        $walletRem = round(max(0.0, $total - $credAmt - $cashAmt), 2);
+        if ($credAmt > 0.009) {
+            $result['Crédito / Fiado'] = round($credAmt, 2);
+        }
+        if ($cashAmt > 0.009) {
+            $initPm = 'Inicial en Caja';
+            if (preg_match('/Inicial\s*\(([^)]+)\)/i', $methodStr, $mm) && !empty($mm[1])) {
+                $initPm = trim($mm[1]);
+            }
+            $result[$initPm] = round(($result[$initPm] ?? 0.0) + $cashAmt, 2);
+        }
+        if ($walletRem > 0.009) {
+            $result['Saldo a Favor'] = round(($result['Saldo a Favor'] ?? 0.0) + $walletRem, 2);
+        }
+        if (!empty($result)) {
+            return $result;
+        }
+    }
 
     if (strpos($methodStr, '+') !== false) {
         $parts = explode('+', $methodStr);
@@ -305,7 +327,7 @@ function handleGetAdvancedStats($pdo, $branchId)
     }
 
     $whereSql = implode(' AND ', $where);
-    $ordSql = "SELECT id, branch_id, customer_name, customer_phone, items, subtotal, discount, total, `status`, `date`, payment_method, seller_id, seller_name, seller_commission, advisor_id, advisor_name, advisor_commission, delivery_method, coupon_code
+    $ordSql = "SELECT id, branch_id, customer_name, customer_phone, items, subtotal, discount, total, `status`, `date`, payment_method, payment_status, credit_account_id, cash_paid_usd, credit_amount_usd, seller_id, seller_name, seller_commission, advisor_id, advisor_name, advisor_commission, delivery_method, coupon_code
                FROM `orders`
                WHERE $whereSql
                ORDER BY `date` ASC";
@@ -659,7 +681,7 @@ function handleGetAdvancedStats($pdo, $branchId)
         }
 
         // Métodos de pago
-        $pmParts = araParsePaymentBreakdown($o['payment_method'] ?? '', $tot);
+        $pmParts = araParsePaymentBreakdown($o['payment_method'] ?? '', $tot, $o);
         foreach ($pmParts as $pmName => $pmVal) {
             if (!isset($paymentMap[$pmName])) {
                 $paymentMap[$pmName] = ['name' => $pmName, 'total' => 0.0, 'count' => 0];
@@ -1276,81 +1298,428 @@ function handleGetAdvancedStats($pdo, $branchId)
         try {
             require_once __DIR__ . '/credits_ledger.php';
             if (creditsHasTables($pdo) && creditsIsPluginEnabled($pdo)) {
+                creditsSyncOverdueStatuses($pdo);
                 $bFilterSql = ($effectiveBranchId > 0) ? " AND `branch_id` = " . intval($effectiveBranchId) : "";
-                $stDirect = $pdo->prepare("
-                    SELECT COALESCE(SUM(`total`), 0)
-                    FROM `orders`
-                    WHERE `status` = 'completed'
-                      AND `credit_account_id` IS NULL
-                      AND `date` >= ? AND `date` <= ?
-                      {$bFilterSql}
-                ");
-                $stDirect->execute([$currentStartMs, $currentEndMs]);
-                $directCashSalesUsd = round(floatval($stDirect->fetchColumn() ?: 0), 2);
+                $bFilterSqlCa = ($effectiveBranchId > 0) ? " AND ca.branch_id = " . intval($effectiveBranchId) : "";
 
-                $stOrig = $pdo->prepare("
-                    SELECT COALESCE(SUM(`financed_amount_usd`), 0)
-                    FROM `credit_accounts`
-                    WHERE `status` != 'cancelled'
-                      AND `issued_at` >= ? AND `issued_at` <= ?
-                      {$bFilterSql}
-                ");
-                $stOrig->execute([$currentStartMs, $currentEndMs]);
-                $creditOriginatedUsd = round(floatval($stOrig->fetchColumn() ?: 0), 2);
+                // Ventas de contado puras dentro de la muestra filtrada (respetando sede, vendedor y canal)
+                $directCashSalesUsd = 0.0;
+                foreach ($currentCompleted as $co) {
+                    if (empty($co['credit_account_id']) && floatval($co['credit_amount_usd'] ?? 0) <= 0.009) {
+                        $directCashSalesUsd += floatval($co['total'] ?? 0);
+                    }
+                }
+                $directCashSalesUsd = round($directCashSalesUsd, 2);
 
+                // Buckets temporales para comparar Fiado otorgado vs Cobrado
+                $creditBuckets = [];
+                foreach ($seriesBuckets as $sb) {
+                    $creditBuckets[] = [
+                        'key'           => $sb['key'],
+                        'label'         => $sb['label'],
+                        'originatedUsd' => 0.0,
+                        'collectedUsd'  => 0.0,
+                    ];
+                }
+                $resolveCreditBucketKey = function ($tsMs) use ($tz, $granularity) {
+                    $sec = intval(intval($tsMs) / 1000);
+                    if ($sec <= 0) return '';
+                    $dtB = (new DateTime('@' . $sec))->setTimezone($tz);
+                    if ($granularity === 'hour') {
+                        $bHour = intval(floor(intval($dtB->format('G')) / 2) * 2);
+                        return str_pad(strval($bHour), 2, '0', STR_PAD_LEFT) . ':00';
+                    } elseif ($granularity === 'day') {
+                        return $dtB->format('Y-m-d');
+                    }
+                    return $dtB->format('Y-m');
+                };
+
+                // Originación de crédito en el período
+                $origWhere = "`status` != 'cancelled' AND `issued_at` >= ? AND `issued_at` <= ? {$bFilterSql}";
+                $origParams = [$currentStartMs, $currentEndMs];
+                if ($sellerFilter !== 'all' && $sellerFilter !== '' && $sellerFilter !== 'web') {
+                    $origWhere .= " AND `seller_id` = ?";
+                    $origParams[] = $sellerFilter;
+                }
+                $stOrig = $pdo->prepare("SELECT `issued_at`, `financed_amount_usd` FROM `credit_accounts` WHERE {$origWhere}");
+                $stOrig->execute($origParams);
+                $creditOriginatedUsd = 0.0;
+                $creditOriginatedCount = 0;
+                foreach ($stOrig->fetchAll(PDO::FETCH_ASSOC) as $or) {
+                    $fin = floatval($or['financed_amount_usd'] ?? 0);
+                    $creditOriginatedUsd += $fin;
+                    $creditOriginatedCount++;
+                    $bKey = $resolveCreditBucketKey($or['issued_at'] ?? 0);
+                    if ($bKey !== '' && isset($bucketIndexMap[$bKey])) {
+                        $creditBuckets[$bucketIndexMap[$bKey]]['originatedUsd'] += $fin;
+                    }
+                }
+                $creditOriginatedUsd = round($creditOriginatedUsd, 2);
+
+                // Cobranza neta del período (abonos, iniciales, descuentos pronto pago y reversos)
+                $ledBranchWhere = ($effectiveBranchId > 0) ? " AND l.branch_id = " . intval($effectiveBranchId) : "";
                 $stLed = $pdo->prepare("
-                    SELECT l.entry_type, COALESCE(l.payment_method, 'Efectivo') AS pm, l.currency_paid, l.amount_usd
+                    SELECT l.id, l.entry_type, l.direction, l.currency_paid, l.amount_usd, l.amount_native, l.created_at,
+                           COALESCE(l.payment_method, 'Efectivo') AS pm,
+                           (SELECT orig.entry_type FROM `credit_ledger` orig WHERE orig.id = l.reversed_entry_id LIMIT 1) AS orig_type,
+                           (SELECT orig.currency_paid FROM `credit_ledger` orig WHERE orig.id = l.reversed_entry_id LIMIT 1) AS orig_currency,
+                           (SELECT orig.amount_native FROM `credit_ledger` orig WHERE orig.id = l.reversed_entry_id LIMIT 1) AS orig_native,
+                           (SELECT orig.payment_method FROM `credit_ledger` orig WHERE orig.id = l.reversed_entry_id LIMIT 1) AS orig_pm
                     FROM `credit_ledger` l
-                    WHERE l.entry_type IN ('down_payment', 'payment')
+                    WHERE l.entry_type IN ('down_payment', 'payment', 'early_discount', 'reversal')
                       AND l.created_at >= ? AND l.created_at <= ?
-                      AND NOT EXISTS (SELECT 1 FROM `credit_ledger` rv WHERE rv.reversed_entry_id = l.id)
-                      " . ($effectiveBranchId > 0 ? (" AND l.branch_id = " . intval($effectiveBranchId)) : "") . "
+                      {$ledBranchWhere}
                 ");
                 $stLed->execute([$currentStartMs, $currentEndMs]);
                 $downPaymentsUsd = 0.0;
                 $collectionsUsd = 0.0;
+                $collectionsCount = 0;
+                $earlyDiscountsUsd = 0.0;
+                $reversalsUsd = 0.0;
+                $usdDirectUsd = 0.0;
+                $vesEquivUsd = 0.0;
+                $vesNativeTotal = 0.0;
                 $colByMethod = [];
+
                 foreach ($stLed->fetchAll(PDO::FETCH_ASSOC) as $lr) {
-                    $amt = floatval($lr['amount_usd']);
-                    if ($lr['entry_type'] === 'down_payment') {
+                    $amt = floatval($lr['amount_usd'] ?? 0);
+                    $etype = (string)($lr['entry_type'] ?? '');
+                    $dir = (string)($lr['direction'] ?? '');
+                    $bKey = $resolveCreditBucketKey($lr['created_at'] ?? 0);
+
+                    if ($etype === 'down_payment') {
                         $downPaymentsUsd += $amt;
-                    } else {
+                        if ($bKey !== '' && isset($bucketIndexMap[$bKey])) {
+                            $creditBuckets[$bucketIndexMap[$bKey]]['collectedUsd'] += $amt;
+                        }
+                    } elseif ($etype === 'payment') {
                         $collectionsUsd += $amt;
-                        $pmKey = (string)$lr['pm'];
+                        $collectionsCount++;
+                        if ($bKey !== '' && isset($bucketIndexMap[$bKey])) {
+                            $creditBuckets[$bucketIndexMap[$bKey]]['collectedUsd'] += $amt;
+                        }
+                        if (strtoupper((string)($lr['currency_paid'] ?? 'USD')) === 'VES') {
+                            $vesEquivUsd += $amt;
+                            $vesNativeTotal += floatval($lr['amount_native'] ?? 0);
+                        } else {
+                            $usdDirectUsd += $amt;
+                        }
+                        $pmKey = trim(explode('(', explode('+', (string)$lr['pm'])[0])[0]);
+                        if ($pmKey === '') $pmKey = 'Efectivo';
                         if (!isset($colByMethod[$pmKey])) {
                             $colByMethod[$pmKey] = ['method' => $pmKey, 'amountUsd' => 0.0, 'count' => 0];
                         }
-                        $colByMethod[$pmKey]['amountUsd'] = round($colByMethod[$pmKey]['amountUsd'] + $amt, 2);
+                        $colByMethod[$pmKey]['amountUsd'] += $amt;
                         $colByMethod[$pmKey]['count']++;
+                    } elseif ($etype === 'early_discount') {
+                        $earlyDiscountsUsd += $amt;
+                    } elseif ($etype === 'reversal' && in_array($dir, ['debit', 'wallet_out'], true)) {
+                        $reversalsUsd += $amt;
+                        $oType = (string)($lr['orig_type'] ?? '');
+                        if ($oType === 'down_payment') {
+                            $downPaymentsUsd -= $amt;
+                            if ($bKey !== '' && isset($bucketIndexMap[$bKey])) {
+                                $creditBuckets[$bucketIndexMap[$bKey]]['collectedUsd'] -= $amt;
+                            }
+                        } elseif ($oType === 'payment') {
+                            $collectionsUsd -= $amt;
+                            $collectionsCount = max(0, $collectionsCount - 1);
+                            if ($bKey !== '' && isset($bucketIndexMap[$bKey])) {
+                                $creditBuckets[$bucketIndexMap[$bKey]]['collectedUsd'] -= $amt;
+                            }
+                            if (strtoupper((string)($lr['orig_currency'] ?? 'USD')) === 'VES') {
+                                $vesEquivUsd -= $amt;
+                                $vesNativeTotal -= floatval($lr['orig_native'] ?? 0);
+                            } else {
+                                $usdDirectUsd -= $amt;
+                            }
+                            $oPm = trim(explode('(', explode('+', (string)($lr['orig_pm'] ?: $lr['pm']))[0])[0]);
+                            if ($oPm === '') $oPm = 'Efectivo';
+                            if (isset($colByMethod[$oPm])) {
+                                $colByMethod[$oPm]['amountUsd'] -= $amt;
+                                $colByMethod[$oPm]['count'] = max(0, $colByMethod[$oPm]['count'] - 1);
+                            }
+                        } elseif ($oType === 'early_discount') {
+                            $earlyDiscountsUsd -= $amt;
+                        }
                     }
                 }
-                $downPaymentsUsd = round($downPaymentsUsd, 2);
-                $collectionsUsd = round($collectionsUsd, 2);
+
+                $downPaymentsUsd = round(max(0.0, $downPaymentsUsd), 2);
+                $collectionsUsd = round(max(0.0, $collectionsUsd), 2);
+                $earlyDiscountsUsd = round(max(0.0, $earlyDiscountsUsd), 2);
+                $reversalsUsd = round(max(0.0, $reversalsUsd), 2);
+                $usdDirectUsd = round(max(0.0, $usdDirectUsd), 2);
+                $vesEquivUsd = round(max(0.0, $vesEquivUsd), 2);
+                $vesNativeTotal = round(max(0.0, $vesNativeTotal), 2);
+
+                foreach ($creditBuckets as &$cb) {
+                    $cb['originatedUsd'] = round(max(0.0, $cb['originatedUsd']), 2);
+                    $cb['collectedUsd'] = round(max(0.0, $cb['collectedUsd']), 2);
+                }
+                unset($cb);
+
+                $cleanMethods = [];
+                foreach ($colByMethod as $mRow) {
+                    if ($mRow['amountUsd'] > 0.009) {
+                        $mRow['amountUsd'] = round($mRow['amountUsd'], 2);
+                        $cleanMethods[] = $mRow;
+                    }
+                }
+                usort($cleanMethods, fn($a, $b) => $b['amountUsd'] <=> $a['amountUsd']);
+
                 $cashAtSaleUsd = round($directCashSalesUsd + $downPaymentsUsd, 2);
                 $realCashFlowUsd = round($cashAtSaleUsd + $collectionsUsd, 2);
+                $billedRevenue = round(floatval($curSum['revenue'] ?? 0), 2);
+                $creditSharePct = $billedRevenue > 0 ? round(min(100.0, ($creditOriginatedUsd / $billedRevenue) * 100), 1) : 0.0;
 
-                $stPort = $pdo->query("
+                // Eficiencia histórica de recuperación y DSO (días promedio en cancelar)
+                $stHist = $pdo->query("
                     SELECT
-                        COALESCE(SUM(CASE WHEN `status` IN ('active','partial','overdue') THEN `balance_usd` ELSE 0 END), 0) AS open_usd,
-                        COALESCE(SUM(CASE WHEN `status` = 'overdue' THEN `balance_usd` ELSE 0 END), 0) AS ovd_usd,
-                        COALESCE(SUM(CASE WHEN `status` IN ('active','partial','overdue') AND `balance_usd` > 0.009 THEN 1 ELSE 0 END), 0) AS open_cnt,
-                        COALESCE(SUM(CASE WHEN `status` = 'overdue' AND `balance_usd` > 0.009 THEN 1 ELSE 0 END), 0) AS ovd_cnt
+                        COALESCE(SUM(`principal_usd`), 0) AS hist_principal,
+                        COALESCE(SUM(`total_paid_usd` + `discount_usd`), 0) AS hist_settled,
+                        AVG(CASE WHEN `status` = 'paid' AND COALESCE(`paid_at`, `last_payment_at`, 0) > `issued_at` THEN (COALESCE(`paid_at`, `last_payment_at`) - `issued_at`) / 86400000.0 END) AS avg_days_to_pay,
+                        COUNT(CASE WHEN `status` = 'paid' THEN 1 END) AS paid_accounts_cnt
                     FROM `credit_accounts`
+                    WHERE `status` != 'cancelled' {$bFilterSql}
                 ")->fetch(PDO::FETCH_ASSOC) ?: [];
+                $histPrincipal = floatval($stHist['hist_principal'] ?? 0);
+                $histSettled = floatval($stHist['hist_settled'] ?? 0);
+                $historicalRecoveryPct = $histPrincipal > 0 ? round(min(100.0, ($histSettled / $histPrincipal) * 100), 1) : 0.0;
+                $paidAccountsCnt = intval($stHist['paid_accounts_cnt'] ?? 0);
+                $avgCollectionDays = ($paidAccountsCnt > 0 && $stHist['avg_days_to_pay'] !== null)
+                    ? round(max(0.0, floatval($stHist['avg_days_to_pay'])), 1)
+                    : null;
+
+                // Antigüedad de saldos (Aging), exposición cambiaria, modalidad y top deudores
+                $openRows = $pdo->query("
+                    SELECT ca.id, ca.code, ca.phone_canon10, ca.customer_phone, ca.customer_name,
+                           ca.credit_type, ca.rate_policy, ca.principal_usd, ca.balance_usd,
+                           ca.status, ca.issued_at, ca.due_at, ca.last_payment_at,
+                           c.name AS reg_name, c.credit_limit
+                    FROM `credit_accounts` ca
+                    LEFT JOIN `customers` c ON RIGHT(REPLACE(REPLACE(REPLACE(c.phone, '+', ''), ' ', ''), '-', ''), 10) = ca.phone_canon10
+                    WHERE ca.status IN ('active', 'partial', 'overdue')
+                      AND ca.balance_usd > 0.009
+                      {$bFilterSqlCa}
+                ")->fetchAll(PDO::FETCH_ASSOC);
+
+                $agingDef = [
+                    'current'  => ['id' => 'current',  'label' => 'Al día / Por vencer', 'count' => 0, 'amountUsd' => 0.0],
+                    'd1_15'    => ['id' => 'd1_15',    'label' => '1 a 15 días',         'count' => 0, 'amountUsd' => 0.0],
+                    'd16_30'   => ['id' => 'd16_30',   'label' => '16 a 30 días',        'count' => 0, 'amountUsd' => 0.0],
+                    'd31_60'   => ['id' => 'd31_60',   'label' => '31 a 60 días',        'count' => 0, 'amountUsd' => 0.0],
+                    'd60_plus' => ['id' => 'd60_plus', 'label' => 'Más de 60 días',      'count' => 0, 'amountUsd' => 0.0],
+                ];
+                $policyMap = [
+                    'bcv'      => ['policy' => 'bcv',      'label' => 'Dólar BCV',   'count' => 0, 'balanceUsd' => 0.0],
+                    'euro_bcv' => ['policy' => 'euro_bcv', 'label' => 'Euro BCV',    'count' => 0, 'balanceUsd' => 0.0],
+                    'paralelo' => ['policy' => 'paralelo', 'label' => 'Binance P2P', 'count' => 0, 'balanceUsd' => 0.0],
+                ];
+                $typeMap = [
+                    'open_account' => ['type' => 'open_account', 'label' => 'Cuenta abierta', 'count' => 0, 'balanceUsd' => 0.0],
+                    'installments' => ['type' => 'installments', 'label' => 'En cuotas',      'count' => 0, 'balanceUsd' => 0.0],
+                    'layaway'      => ['type' => 'layaway',      'label' => 'Apartado',       'count' => 0, 'balanceUsd' => 0.0],
+                ];
+
+                $receivableBalanceUsd = 0.0;
+                $overdueBalanceUsd = 0.0;
+                $openAccountsCount = 0;
+                $overdueCount = 0;
+                $debtorAgg = [];
+
+                foreach ($openRows as $ca) {
+                    $bal = floatval($ca['balance_usd'] ?? 0);
+                    if ($bal <= 0.009) continue;
+                    $openAccountsCount++;
+                    $receivableBalanceUsd += $bal;
+
+                    $dueAt = !empty($ca['due_at']) ? intval($ca['due_at']) : 0;
+                    $daysOverdue = ($dueAt > 0 && $nowMs > $dueAt) ? max(1, intval(ceil(($nowMs - $dueAt) / 86400000))) : 0;
+                    if ($daysOverdue === 0 && (($ca['status'] ?? '') === 'overdue')) {
+                        $daysOverdue = 1;
+                    }
+
+                    if ($daysOverdue > 0) {
+                        $overdueCount++;
+                        $overdueBalanceUsd += $bal;
+                    }
+
+                    if ($daysOverdue <= 0) {
+                        $bId = 'current';
+                    } elseif ($daysOverdue <= 15) {
+                        $bId = 'd1_15';
+                    } elseif ($daysOverdue <= 30) {
+                        $bId = 'd16_30';
+                    } elseif ($daysOverdue <= 60) {
+                        $bId = 'd31_60';
+                    } else {
+                        $bId = 'd60_plus';
+                    }
+                    $agingDef[$bId]['count']++;
+                    $agingDef[$bId]['amountUsd'] += $bal;
+
+                    $rp = (string)($ca['rate_policy'] ?: 'bcv');
+                    if (!isset($policyMap[$rp])) $rp = 'bcv';
+                    $policyMap[$rp]['count']++;
+                    $policyMap[$rp]['balanceUsd'] += $bal;
+
+                    $ct = (string)($ca['credit_type'] ?: 'open_account');
+                    if (!isset($typeMap[$ct])) $ct = 'open_account';
+                    $typeMap[$ct]['count']++;
+                    $typeMap[$ct]['balanceUsd'] += $bal;
+
+                    $c10 = (string)($ca['phone_canon10'] ?: $ca['customer_phone']);
+                    if (!isset($debtorAgg[$c10])) {
+                        $lim = ($ca['credit_limit'] !== null && floatval($ca['credit_limit']) > 0)
+                            ? round(floatval($ca['credit_limit']), 2)
+                            : null;
+                        $debtorAgg[$c10] = [
+                            'phone'          => (string)($ca['customer_phone'] ?: $c10),
+                            'name'           => trim((string)($ca['reg_name'] ?: $ca['customer_name'] ?: 'Cliente')),
+                            'balanceUsd'     => 0.0,
+                            'overdueUsd'     => 0.0,
+                            'openAccounts'   => 0,
+                            'maxDaysOverdue' => 0,
+                            'lastPaymentAt'  => null,
+                            'creditLimit'    => $lim,
+                            'utilizationPct' => null,
+                        ];
+                    }
+                    $debtorAgg[$c10]['balanceUsd'] += $bal;
+                    if ($daysOverdue > 0) {
+                        $debtorAgg[$c10]['overdueUsd'] += $bal;
+                        if ($daysOverdue > $debtorAgg[$c10]['maxDaysOverdue']) {
+                            $debtorAgg[$c10]['maxDaysOverdue'] = $daysOverdue;
+                        }
+                    }
+                    $debtorAgg[$c10]['openAccounts']++;
+                    $lp = !empty($ca['last_payment_at']) ? intval($ca['last_payment_at']) : 0;
+                    if ($lp > 0 && ($debtorAgg[$c10]['lastPaymentAt'] === null || $lp > $debtorAgg[$c10]['lastPaymentAt'])) {
+                        $debtorAgg[$c10]['lastPaymentAt'] = $lp;
+                    }
+                }
+
+                $receivableBalanceUsd = round($receivableBalanceUsd, 2);
+                $overdueBalanceUsd = round($overdueBalanceUsd, 2);
+                $defaultRatePct = $receivableBalanceUsd > 0 ? round(($overdueBalanceUsd / $receivableBalanceUsd) * 100, 1) : 0.0;
+
+                $par15Usd = round($agingDef['d16_30']['amountUsd'] + $agingDef['d31_60']['amountUsd'] + $agingDef['d60_plus']['amountUsd'], 2);
+                $par15Pct = $receivableBalanceUsd > 0 ? round(($par15Usd / $receivableBalanceUsd) * 100, 1) : 0.0;
+
+                $agingOut = [];
+                foreach ($agingDef as $ab) {
+                    $amtAb = round($ab['amountUsd'], 2);
+                    $agingOut[] = [
+                        'id'        => $ab['id'],
+                        'label'     => $ab['label'],
+                        'count'     => $ab['count'],
+                        'amountUsd' => $amtAb,
+                        'sharePct'  => $receivableBalanceUsd > 0 ? round(($amtAb / $receivableBalanceUsd) * 100, 1) : 0.0,
+                    ];
+                }
+
+                $byPolicyOut = [];
+                foreach ($policyMap as $pmItem) {
+                    $bVal = round($pmItem['balanceUsd'], 2);
+                    $byPolicyOut[] = [
+                        'policy'     => $pmItem['policy'],
+                        'label'      => $pmItem['label'],
+                        'count'      => $pmItem['count'],
+                        'balanceUsd' => $bVal,
+                        'sharePct'   => $receivableBalanceUsd > 0 ? round(($bVal / $receivableBalanceUsd) * 100, 1) : 0.0,
+                    ];
+                }
+
+                $byTypeOut = [];
+                foreach ($typeMap as $tmItem) {
+                    $bVal = round($tmItem['balanceUsd'], 2);
+                    $byTypeOut[] = [
+                        'type'       => $tmItem['type'],
+                        'label'      => $tmItem['label'],
+                        'count'      => $tmItem['count'],
+                        'balanceUsd' => $bVal,
+                        'sharePct'   => $receivableBalanceUsd > 0 ? round(($bVal / $receivableBalanceUsd) * 100, 1) : 0.0,
+                    ];
+                }
+
+                foreach ($debtorAgg as &$dbRow) {
+                    $dbRow['balanceUsd'] = round($dbRow['balanceUsd'], 2);
+                    $dbRow['overdueUsd'] = round($dbRow['overdueUsd'], 2);
+                    if ($dbRow['creditLimit'] !== null && $dbRow['creditLimit'] > 0) {
+                        $dbRow['utilizationPct'] = round(($dbRow['balanceUsd'] / $dbRow['creditLimit']) * 100, 1);
+                    }
+                }
+                unset($dbRow);
+                $topDebtors = array_values($debtorAgg);
+                usort($topDebtors, function ($a, $b) {
+                    if (abs($a['overdueUsd'] - $b['overdueUsd']) > 0.009) {
+                        return $b['overdueUsd'] <=> $a['overdueUsd'];
+                    }
+                    return $b['balanceUsd'] <=> $a['balanceUsd'];
+                });
+                $topDebtors = array_slice($topDebtors, 0, 12);
+
                 $walletTotalUsd = round(floatval($pdo->query("SELECT COALESCE(SUM(`wallet_balance_usd`), 0) FROM `customers`")->fetchColumn() ?: 0), 2);
 
+                // Insights automáticos de cartera
+                if ($overdueBalanceUsd > 0 && $defaultRatePct >= 20) {
+                    $insights[] = [
+                        'type'     => 'danger',
+                        'category' => 'credit',
+                        'title'    => "Mora en cartera ({$defaultRatePct}%)",
+                        'detail'   => "Hay $" . number_format($overdueBalanceUsd, 2) . " vencidos en {$overdueCount} cuenta(s). Revisa la pestaña Cobranza para priorizar gestión."
+                    ];
+                }
+                if ($creditSharePct >= 40 && $creditOriginatedUsd >= 50) {
+                    $insights[] = [
+                        'type'     => 'warning',
+                        'category' => 'credit',
+                        'title'    => "Ventas a crédito representan {$creditSharePct}% del período",
+                        'detail'   => "Se financiaron $" . number_format($creditOriginatedUsd, 2) . " frente a $" . number_format($cashAtSaleUsd, 2) . " cobrados al contado. Vigila el flujo de reposición."
+                    ];
+                }
+                if ($collectionsUsd > $creditOriginatedUsd && $collectionsUsd >= 20) {
+                    $insights[] = [
+                        'type'     => 'positive',
+                        'category' => 'credit',
+                        'title'    => "Recuperación neta positiva en cartera",
+                        'detail'   => "Se cobraron $" . number_format($collectionsUsd, 2) . " en abonos frente a $" . number_format($creditOriginatedUsd, 2) . " fiados nuevos en el período."
+                    ];
+                }
+
                 $treasuryOut = [
-                    'billedRevenue'        => round(floatval($curSum['revenue'] ?? 0), 2),
-                    'cashAtSaleUsd'        => $cashAtSaleUsd,
-                    'creditOriginatedUsd'  => $creditOriginatedUsd,
-                    'collectionsUsd'       => $collectionsUsd,
-                    'realCashFlowUsd'      => $realCashFlowUsd,
-                    'receivableBalanceUsd' => round(floatval($stPort['open_usd'] ?? 0), 2),
-                    'overdueBalanceUsd'    => round(floatval($stPort['ovd_usd'] ?? 0), 2),
-                    'openAccountsCount'    => intval($stPort['open_cnt'] ?? 0),
-                    'overdueCount'         => intval($stPort['ovd_cnt'] ?? 0),
-                    'walletTotalUsd'       => $walletTotalUsd,
-                    'collectionsByMethod'  => array_values($colByMethod),
+                    'billedRevenue'         => $billedRevenue,
+                    'cashAtSaleUsd'         => $cashAtSaleUsd,
+                    'creditOriginatedUsd'   => $creditOriginatedUsd,
+                    'creditOriginatedCount' => $creditOriginatedCount,
+                    'collectionsUsd'        => $collectionsUsd,
+                    'collectionsCount'      => $collectionsCount,
+                    'earlyDiscountsUsd'     => $earlyDiscountsUsd,
+                    'reversalsUsd'          => $reversalsUsd,
+                    'realCashFlowUsd'       => $realCashFlowUsd,
+                    'creditSharePct'        => $creditSharePct,
+                    'historicalRecoveryPct' => $historicalRecoveryPct,
+                    'avgCollectionDays'     => $avgCollectionDays,
+                    'receivableBalanceUsd'  => $receivableBalanceUsd,
+                    'overdueBalanceUsd'     => $overdueBalanceUsd,
+                    'openAccountsCount'     => $openAccountsCount,
+                    'overdueCount'          => $overdueCount,
+                    'defaultRatePct'        => $defaultRatePct,
+                    'par15Usd'              => $par15Usd,
+                    'par15Pct'              => $par15Pct,
+                    'walletTotalUsd'        => $walletTotalUsd,
+                    'collectionsCurrency'   => [
+                        'usdDirectUsd'   => $usdDirectUsd,
+                        'vesEquivUsd'    => $vesEquivUsd,
+                        'vesNativeTotal' => $vesNativeTotal,
+                    ],
+                    'collectionsByMethod'   => $cleanMethods,
+                    'agingBuckets'          => $agingOut,
+                    'byRatePolicy'          => $byPolicyOut,
+                    'byCreditType'          => $byTypeOut,
+                    'creditTimeline'        => $creditBuckets,
+                    'topDebtors'            => $topDebtors,
                 ];
             }
         } catch (\Throwable $e) {

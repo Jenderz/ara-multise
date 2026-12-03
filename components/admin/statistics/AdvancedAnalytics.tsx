@@ -9,7 +9,7 @@ import {
 } from '../../../utils/analyticsEngine';
 import {
     DollarSign, Wallet, PieChart as PieIcon, ShoppingBag, TrendingUp, Download, RefreshCcw,
-    AlertTriangle, Lightbulb, CheckCircle2, Users, Package, Clock, Trophy, MessageCircle, Layers, Search, Calendar
+    AlertTriangle, Lightbulb, CheckCircle2, Users, Package, Clock, Trophy, MessageCircle, Layers, Search, Calendar, BookOpen
 } from 'lucide-react';
 import {
     ResponsiveContainer, ComposedChart, Area, Line, CartesianGrid, XAxis, YAxis, Tooltip,
@@ -24,7 +24,7 @@ interface Props {
     onNavigateToSellers?: () => void;
 }
 
-type Tab = 'overview' | 'products' | 'customers' | 'operations';
+type Tab = 'overview' | 'credits' | 'products' | 'customers' | 'operations';
 
 const money = (v: number, d = 2) => `$${Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })}`;
 const trendOf = (g: number) => (g >= 0 ? 'up' : 'down');
@@ -101,8 +101,15 @@ export const AdvancedAnalytics: React.FC<Props> = ({ orders, products, customers
     const isAdmin = userRole === 'admin';
     const maxHeat = Math.max(1, ...s.heatmap.map(c => c.revenue));
 
+    useEffect(() => {
+        if (tab === 'credits' && !loading && !s.treasury) {
+            setTab('overview');
+        }
+    }, [tab, loading, s.treasury]);
+
     const tabs: { id: Tab; label: string; icon: React.ReactNode }[] = [
         { id: 'overview', label: 'Resumen', icon: <DollarSign size={14} /> },
+        ...(s.treasury ? [{ id: 'credits' as Tab, label: 'Cobranza', icon: <BookOpen size={14} /> }] : []),
         { id: 'products', label: 'Productos ABC', icon: <Package size={14} /> },
         { id: 'customers', label: 'Clientes RFM', icon: <Users size={14} /> },
         { id: 'operations', label: 'Operación', icon: <Clock size={14} /> }
@@ -241,7 +248,9 @@ export const AdvancedAnalytics: React.FC<Props> = ({ orders, products, customers
                                 <h3 className="font-bold text-base text-gray-900 dark:text-white flex items-center gap-2">
                                     <Wallet size={17} className="text-ios-blue" /> Caja real y cobranza
                                 </h3>
-                                <span className="text-xs text-gray-400">Ingresos recibidos vs facturación a crédito</span>
+                                <button type="button" onClick={() => setTab('credits')} className="text-xs font-bold text-ios-blue hover:underline">
+                                    Ver análisis de cartera →
+                                </button>
                             </div>
                             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                                 <div className="p-3.5 rounded-2xl bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5 tabular-nums">
@@ -378,6 +387,238 @@ export const AdvancedAnalytics: React.FC<Props> = ({ orders, products, customers
                     </div>
                 </>
             )}
+
+            {tab === 'credits' && s.treasury && (() => {
+                const tr = s.treasury!;
+                const agingColors: Record<string, string> = {
+                    current: '#10b981',
+                    d1_15: '#f59e0b',
+                    d16_30: '#f97316',
+                    d31_60: '#ef4444',
+                    d60_plus: '#991b1b',
+                };
+                const agingList = tr.agingBuckets || [];
+                const timeline = tr.creditTimeline || [];
+                const policies = tr.byRatePolicy || [];
+                const creditTypes = tr.byCreditType || [];
+                const collCurr = tr.collectionsCurrency || { usdDirectUsd: 0, vesEquivUsd: 0, vesNativeTotal: 0 };
+                const debtors = tr.topDebtors || [];
+                const agingTotal = agingList.reduce((acc, a) => acc + a.amountUsd, 0);
+
+                return (
+                    <>
+                        {/* Fila 1: 4 tarjetas ejecutivas limpias */}
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                            <div className="bg-white dark:bg-zinc-900 p-5 rounded-[2rem] border border-gray-100 dark:border-white/5 shadow-sm tabular-nums">
+                                <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Cartera activa</p>
+                                <p className="text-2xl font-black text-gray-900 dark:text-white mt-1">{money(tr.receivableBalanceUsd)}</p>
+                                <p className="text-[11px] text-gray-500 mt-1">{tr.openAccountsCount} cuentas · {tr.creditSharePct ?? 0}% de ventas a crédito</p>
+                            </div>
+
+                            <div className="bg-white dark:bg-zinc-900 p-5 rounded-[2rem] border border-gray-100 dark:border-white/5 shadow-sm tabular-nums">
+                                <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Saldo en mora</p>
+                                <p className={`text-2xl font-black mt-1 ${tr.overdueBalanceUsd > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-gray-900 dark:text-white'}`}>
+                                    {money(tr.overdueBalanceUsd)}
+                                </p>
+                                <p className="text-[11px] text-gray-500 mt-1">{tr.defaultRatePct ?? 0}% de cartera · Riesgo &gt;15d: {tr.par15Pct ?? 0}%</p>
+                            </div>
+
+                            <div className="bg-white dark:bg-zinc-900 p-5 rounded-[2rem] border border-gray-100 dark:border-white/5 shadow-sm tabular-nums">
+                                <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Recuperación histórica</p>
+                                <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1">{tr.historicalRecoveryPct ?? 0}%</p>
+                                <p className="text-[11px] text-gray-500 mt-1">Abonos del período: {money(tr.collectionsUsd)} ({tr.collectionsCount ?? 0})</p>
+                            </div>
+
+                            <div className="bg-white dark:bg-zinc-900 p-5 rounded-[2rem] border border-gray-100 dark:border-white/5 shadow-sm tabular-nums">
+                                <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Plazo real de cobro</p>
+                                <p className="text-2xl font-black text-gray-900 dark:text-white mt-1">
+                                    {tr.avgCollectionDays !== null && tr.avgCollectionDays !== undefined ? `${tr.avgCollectionDays} días` : 'Sin cierres'}
+                                </p>
+                                <p className="text-[11px] text-gray-500 mt-1">Saldo a favor clientes: {money(tr.walletTotalUsd)}</p>
+                            </div>
+                        </div>
+
+                        {/* Fila 2: Antigüedad de saldos + Gráfica Fiado vs Cobrado */}
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                            <div className="lg:col-span-5 bg-white dark:bg-zinc-900 p-6 rounded-[2rem] border border-gray-100 dark:border-white/5 shadow-sm space-y-4">
+                                <div className="flex items-center justify-between gap-2">
+                                    <h3 className="font-bold text-base dark:text-white">Antigüedad de cartera</h3>
+                                    <span className="text-[11px] font-semibold text-gray-400 tabular-nums">{money(agingTotal)}</span>
+                                </div>
+
+                                <div className="h-3 rounded-full overflow-hidden flex bg-gray-100 dark:bg-white/10">
+                                    {agingTotal > 0 ? agingList.map(ab => (
+                                        ab.amountUsd > 0 ? (
+                                            <div
+                                                key={ab.id}
+                                                style={{ width: `${ab.sharePct}%`, backgroundColor: agingColors[ab.id] || '#64748b' }}
+                                                title={`${ab.label}: ${money(ab.amountUsd)} (${ab.sharePct}%)`}
+                                            />
+                                        ) : null
+                                    )) : null}
+                                </div>
+
+                                <div className="space-y-2.5 pt-1">
+                                    {agingList.map(ab => (
+                                        <div key={ab.id} className="flex items-center justify-between text-xs tabular-nums">
+                                            <div className="flex items-center gap-2.5 min-w-0">
+                                                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: agingColors[ab.id] || '#64748b' }} />
+                                                <span className="font-semibold text-gray-700 dark:text-gray-200 truncate">{ab.label}</span>
+                                                <span className="text-[11px] text-gray-400">({ab.count})</span>
+                                            </div>
+                                            <div className="text-right shrink-0">
+                                                <span className="font-bold text-gray-900 dark:text-white">{money(ab.amountUsd)}</span>
+                                                <span className="text-[11px] text-gray-400 ml-2">{ab.sharePct}%</span>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+
+                            <div className="lg:col-span-7 bg-white dark:bg-zinc-900 p-6 rounded-[2rem] border border-gray-100 dark:border-white/5 shadow-sm">
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+                                    <div>
+                                        <h3 className="font-bold text-base dark:text-white">Originación vs cobranza</h3>
+                                        <p className="text-xs text-gray-400">Fiado otorgado frente a cobros del período</p>
+                                    </div>
+                                    <div className="flex items-center gap-4 text-xs font-bold text-gray-500">
+                                        <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#64748b]" /> Fiado otorgado</span>
+                                        <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#10b981]" /> Cobrado</span>
+                                    </div>
+                                </div>
+                                <div className="h-[250px]">
+                                    <ResponsiveContainer width="100%" height="100%">
+                                        <BarChart data={timeline} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f0f0f0" className="dark:opacity-10" />
+                                            <XAxis dataKey="label" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#8E8E93' }} minTickGap={24} />
+                                            <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#8E8E93' }} tickFormatter={v => `$${v}`} />
+                                            <Tooltip content={<CustomTooltip />} cursor={{ fill: 'transparent' }} />
+                                            <Bar dataKey="originatedUsd" name="Fiado otorgado" fill="#64748b" radius={[4, 4, 0, 0]} />
+                                            <Bar dataKey="collectedUsd" name="Cobrado" fill="#10b981" radius={[4, 4, 0, 0]} />
+                                        </BarChart>
+                                    </ResponsiveContainer>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Fila 3: Anclaje cambiario / modalidad + Composición de cobros */}
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                            <div className="bg-white dark:bg-zinc-900 p-6 rounded-[2rem] border border-gray-100 dark:border-white/5 shadow-sm space-y-4">
+                                <h3 className="font-bold text-base dark:text-white">Anclaje cambiario y modalidad</h3>
+                                <div className="space-y-3">
+                                    {policies.map(p => (
+                                        <div key={p.policy} className="tabular-nums">
+                                            <div className="flex justify-between text-xs mb-1">
+                                                <span className="font-semibold text-gray-700 dark:text-gray-200">{p.label} <span className="text-gray-400 font-normal">({p.count})</span></span>
+                                                <span className="font-bold dark:text-white">{money(p.balanceUsd)} · {p.sharePct}%</span>
+                                            </div>
+                                            <div className="h-1.5 bg-gray-100 dark:bg-white/10 rounded-full overflow-hidden">
+                                                <div className="h-full bg-ios-blue rounded-full" style={{ width: `${p.sharePct}%` }} />
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                                <div className="pt-3 border-t border-gray-100 dark:border-white/5 flex flex-wrap gap-2">
+                                    {creditTypes.map(ct => (
+                                        <span key={ct.type} className="px-3 py-1.5 rounded-xl bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5 text-xs font-semibold text-gray-700 dark:text-gray-200 tabular-nums">
+                                            {ct.label}: <strong className="text-gray-900 dark:text-white">{money(ct.balanceUsd)}</strong> ({ct.count})
+                                        </span>
+                                    ))}
+                                </div>
+                            </div>
+
+                            <div className="bg-white dark:bg-zinc-900 p-6 rounded-[2rem] border border-gray-100 dark:border-white/5 shadow-sm space-y-4">
+                                <h3 className="font-bold text-base dark:text-white">Composición de cobros del período</h3>
+                                <div className="grid grid-cols-2 gap-3 tabular-nums">
+                                    <div className="p-3.5 rounded-2xl bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5">
+                                        <p className="text-[10px] font-bold uppercase text-gray-400">Recibido en divisas</p>
+                                        <p className="text-lg font-black text-gray-900 dark:text-white mt-0.5">{money(collCurr.usdDirectUsd)}</p>
+                                    </div>
+                                    <div className="p-3.5 rounded-2xl bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5">
+                                        <p className="text-[10px] font-bold uppercase text-gray-400">Recibido en bolívares</p>
+                                        <p className="text-lg font-black text-gray-900 dark:text-white mt-0.5">{money(collCurr.vesEquivUsd)}</p>
+                                        <p className="text-[10px] text-gray-500 mt-0.5 font-mono">
+                                            Bs {Number(collCurr.vesNativeTotal || 0).toLocaleString('es-VE', { minimumFractionDigits: 2 })}
+                                        </p>
+                                    </div>
+                                </div>
+
+                                <div className="space-y-2 tabular-nums">
+                                    {tr.collectionsByMethod.length === 0 ? (
+                                        <p className="text-xs text-gray-400 py-2">Sin abonos registrados en este período.</p>
+                                    ) : tr.collectionsByMethod.map(cm => (
+                                        <div key={cm.method} className="flex items-center justify-between text-xs py-1 border-b border-gray-50 dark:border-white/5 last:border-b-0">
+                                            <span className="font-medium text-gray-700 dark:text-gray-200">{cm.method} <span className="text-gray-400">({cm.count})</span></span>
+                                            <span className="font-bold dark:text-white">{money(cm.amountUsd)}</span>
+                                        </div>
+                                    ))}
+                                </div>
+
+                                {((tr.earlyDiscountsUsd || 0) > 0 || (tr.reversalsUsd || 0) > 0) && (
+                                    <p className="text-[11px] text-gray-400 pt-1 tabular-nums">
+                                        {(tr.earlyDiscountsUsd || 0) > 0 ? `Descuentos pronto pago: ${money(tr.earlyDiscountsUsd || 0)}` : ''}
+                                        {(tr.earlyDiscountsUsd || 0) > 0 && (tr.reversalsUsd || 0) > 0 ? ' · ' : ''}
+                                        {(tr.reversalsUsd || 0) > 0 ? `Reversos descontados: ${money(tr.reversalsUsd || 0)}` : ''}
+                                    </p>
+                                )}
+                            </div>
+                        </div>
+
+                        {/* Fila 4: Principales saldos por cobrar */}
+                        <div className="bg-white dark:bg-zinc-900 rounded-[2rem] border border-gray-100 dark:border-white/5 shadow-sm overflow-x-auto">
+                            <div className="px-6 py-4 border-b border-gray-100 dark:border-white/5 flex items-center justify-between">
+                                <h3 className="font-bold text-base dark:text-white">Principales saldos por cobrar</h3>
+                                <span className="text-xs text-gray-400">{debtors.length} clientes</span>
+                            </div>
+                            {debtors.length === 0 ? (
+                                <p className="text-xs text-gray-400 py-8 text-center">No hay cuentas pendientes por cobrar en esta sede.</p>
+                            ) : (
+                                <table className="w-full text-xs text-left">
+                                    <thead className="bg-gray-50 dark:bg-white/5 text-[10px] uppercase text-gray-400">
+                                        <tr>
+                                            <th className="py-3 px-4">Cliente</th>
+                                            <th className="py-3 px-3 text-right">Cuentas</th>
+                                            <th className="py-3 px-3">Estado</th>
+                                            <th className="py-3 px-3 text-right">Vencido</th>
+                                            <th className="py-3 px-3 text-right">Saldo total</th>
+                                            <th className="py-3 px-4 text-right">Cupo</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-100 dark:divide-white/5 tabular-nums">
+                                        {debtors.map((d, idx) => (
+                                            <tr key={`${d.phone}-${idx}`}>
+                                                <td className="py-3 px-4">
+                                                    <div className="font-bold text-gray-900 dark:text-white">{d.name}</div>
+                                                    <div className="text-[11px] font-mono text-gray-400">{d.phone}</div>
+                                                </td>
+                                                <td className="py-3 px-3 text-right font-semibold text-gray-600 dark:text-gray-300">{d.openAccounts}</td>
+                                                <td className="py-3 px-3">
+                                                    {d.maxDaysOverdue > 0 ? (
+                                                        <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-600 dark:bg-rose-900/30 dark:text-rose-300 text-[10px] font-bold">
+                                                            {d.maxDaysOverdue}d vencido
+                                                        </span>
+                                                    ) : (
+                                                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 text-[10px] font-bold">
+                                                            Al día
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td className={`py-3 px-3 text-right font-bold ${d.overdueUsd > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-gray-400'}`}>
+                                                    {money(d.overdueUsd)}
+                                                </td>
+                                                <td className="py-3 px-3 text-right font-black text-gray-900 dark:text-white">{money(d.balanceUsd)}</td>
+                                                <td className="py-3 px-4 text-right text-gray-500">
+                                                    {d.utilizationPct !== null && d.utilizationPct !== undefined ? `${d.utilizationPct}%` : 'Sin límite'}
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            )}
+                        </div>
+                    </>
+                );
+            })()}
 
             {tab === 'products' && (
                 <>

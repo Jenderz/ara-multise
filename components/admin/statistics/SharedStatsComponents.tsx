@@ -54,7 +54,9 @@ const LABEL_MAP: Record<string, string> = {
     value: 'Valor',
     total: 'Total',
     revenue: 'Facturación',
-    commission: 'Comisión'
+    commission: 'Comisión',
+    originatedUsd: 'Fiado otorgado',
+    collectedUsd: 'Cobrado',
 };
 
 const CURRENCY_KEYS = new Set([
@@ -68,7 +70,9 @@ const CURRENCY_KEYS = new Set([
     'value',
     'total',
     'revenue',
-    'commission'
+    'commission',
+    'originatedUsd',
+    'collectedUsd',
 ]);
 
 export const CustomTooltip = ({ active, payload, label }: any) => {

@@ -14,12 +14,15 @@
 if (!function_exists('creditsHasTables')) {
     function creditsHasTables($pdo)
     {
-        static $checked = null;
-        if ($checked !== null) return $checked;
+        static $cache = [];
+        $oid = is_object($pdo) ? spl_object_id($pdo) : 0;
+        if ($oid > 0 && array_key_exists($oid, $cache)) {
+            return $cache[$oid];
+        }
         try {
-            $found = $pdo->query("SHOW TABLES LIKE 'credit_accounts'")->fetchColumn();
-            $checked = (bool)$found;
-            return $checked;
+            $found = (bool)$pdo->query("SHOW TABLES LIKE 'credit_accounts'")->fetchColumn();
+            if ($oid > 0) $cache[$oid] = $found;
+            return $found;
         } catch (\Throwable $e) {
             return false;
         }

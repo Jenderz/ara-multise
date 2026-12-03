@@ -85,9 +85,10 @@ if (!defined('TENANT_CONFIG_FILE')) {
         if (is_array($loadedCfg)) {
             $GLOBALS['ARA_TENANT_DB_CONFIG'] = $loadedCfg;
 
-            if (!empty($loadedCfg['timezone'])) {
-                @date_default_timezone_set((string)$loadedCfg['timezone']);
-            }
+            $tzToSet = (!empty($loadedCfg['timezone']) && is_string($loadedCfg['timezone']))
+                ? $loadedCfg['timezone']
+                : 'America/Caracas';
+            @date_default_timezone_set($tzToSet);
             if (!empty($loadedCfg['vapid_public_key']) && !defined('VAPID_PUBLIC_KEY')) {
                 define('VAPID_PUBLIC_KEY', (string)$loadedCfg['vapid_public_key']);
             }
@@ -97,7 +98,11 @@ if (!defined('TENANT_CONFIG_FILE')) {
             if (!empty($loadedCfg['vapid_subject']) && !defined('VAPID_SUBJECT')) {
                 define('VAPID_SUBJECT', (string)$loadedCfg['vapid_subject']);
             }
+        } else {
+            @date_default_timezone_set('America/Caracas');
         }
+    } else {
+        @date_default_timezone_set('America/Caracas');
     }
 }
 

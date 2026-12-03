@@ -85,7 +85,8 @@ function handleCreditsAction($pdo, $action, $input, $branchId)
                 $pendingCaptures = intval($pdo->query("SELECT COUNT(*) FROM `crm_order_captures` WHERE `review_status` = 'pending_review' AND (`credit_id` IS NOT NULL OR `order_id` IS NULL)")->fetchColumn() ?: 0);
             } catch (\Throwable $e) {}
 
-            // Agregar cuentas por cliente canónico (Libreta Única estilo Kyte / Fina)
+            // Agregar cuentas por cliente canónico (respetando filtro de sede cuando aplica)
+            $caBranchWhere = $reqBranch > 0 ? " AND ca.branch_id = " . intval($reqBranch) : "";
             $sqlAcc = "
                 SELECT
                     ca.phone_canon10,
@@ -101,7 +102,7 @@ function handleCreditsAction($pdo, $action, $input, $branchId)
                     MAX(ca.rate_policy) AS rate_policy,
                     MAX(ca.auto_remind) AS any_auto_remind
                 FROM `credit_accounts` ca
-                WHERE ca.status != 'cancelled'
+                WHERE ca.status != 'cancelled' {$caBranchWhere}
                 GROUP BY ca.phone_canon10
             ";
             $aggRows = $pdo->query($sqlAcc)->fetchAll(PDO::FETCH_ASSOC);
@@ -116,7 +117,8 @@ function handleCreditsAction($pdo, $action, $input, $branchId)
                 $c10 = creditsCanonicalPhone10($c['phone']);
                 if ($c10 === '') continue;
                 $custMap[$c10] = $c;
-                if (!isset($byCanon[$c10]) && (floatval($c['wallet_balance_usd'] ?? 0) > 0.009 || !empty($c['credit_blocked']) || ($c['credit_limit'] !== null && floatval($c['credit_limit']) > 0))) {
+                $allowMergeNoBranchAcc = ($reqBranch <= 0) || in_array($filter, ['wallet', 'blocked', 'all'], true);
+                if ($allowMergeNoBranchAcc && !isset($byCanon[$c10]) && (floatval($c['wallet_balance_usd'] ?? 0) > 0.009 || !empty($c['credit_blocked']) || ($c['credit_limit'] !== null && floatval($c['credit_limit']) > 0))) {
                     $byCanon[$c10] = [
                         'phone_canon10'    => $c10,
                         'customer_phone'   => $c['phone'],
@@ -377,7 +379,10 @@ function handleCreditsAction($pdo, $action, $input, $branchId)
                 SELECT l.*,
                        COALESCE(c.name, (SELECT MAX(ca.customer_name) FROM `credit_accounts` ca WHERE ca.phone_canon10 = l.phone_canon10), 'Cliente') AS customer_name,
                        (SELECT ca2.code FROM `credit_accounts` ca2 WHERE ca2.id = l.credit_id LIMIT 1) AS credit_code,
-                       EXISTS(SELECT 1 FROM `credit_ledger` r WHERE r.reversed_entry_id = l.id) AS is_reversed
+                       EXISTS(SELECT 1 FROM `credit_ledger` r WHERE r.reversed_entry_id = l.id) AS is_reversed,
+                       (SELECT orig.currency_paid FROM `credit_ledger` orig WHERE orig.id = l.reversed_entry_id LIMIT 1) AS orig_currency_paid,
+                       (SELECT orig.amount_native FROM `credit_ledger` orig WHERE orig.id = l.reversed_entry_id LIMIT 1) AS orig_amount_native,
+                       (SELECT orig.payment_method FROM `credit_ledger` orig WHERE orig.id = l.reversed_entry_id LIMIT 1) AS orig_payment_method
                 FROM `credit_ledger` l
                 LEFT JOIN `customers` c ON RIGHT(REPLACE(REPLACE(REPLACE(c.phone, '+', ''), ' ', ''), '-', ''), 10) = l.phone_canon10
                 WHERE " . implode(' AND ', $where) . "
@@ -400,11 +405,22 @@ function handleCreditsAction($pdo, $action, $input, $branchId)
                     }
                     $pmName = trim((string)($r['payment_method'] ?: 'Otro'));
                     $shortPm = trim(explode('(', explode('+', $pmName)[0])[0]);
+                    if ($shortPm === '') $shortPm = 'Otro';
                     $byMethod[$shortPm] = round(($byMethod[$shortPm] ?? 0.0) + $amt, 2);
                 } elseif ($r['entry_type'] === 'reversal' && in_array($r['direction'], ['debit', 'wallet_out'], true)) {
                     $netTotalUsd -= $amt;
+                    if (($r['orig_currency_paid'] ?? '') === 'VES') {
+                        $totalCashVes -= floatval($r['orig_amount_native'] ?? 0);
+                    }
+                    $origPmName = trim((string)($r['orig_payment_method'] ?: $r['payment_method'] ?: 'Otro'));
+                    $origShortPm = trim(explode('(', explode('+', $origPmName)[0])[0]);
+                    if ($origShortPm === '') $origShortPm = 'Otro';
+                    $byMethod[$origShortPm] = round(($byMethod[$origShortPm] ?? 0.0) - $amt, 2);
                 }
             }
+            $byMethod = array_filter($byMethod, function ($v) {
+                return floatval($v) > 0.009;
+            });
 
             jsonResponse([
                 'ok'           => true,

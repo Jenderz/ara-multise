@@ -263,14 +263,44 @@ export interface AdvancedStatsResponse {
         billedRevenue: number;
         cashAtSaleUsd: number;
         creditOriginatedUsd: number;
+        creditOriginatedCount?: number;
         collectionsUsd: number;
+        collectionsCount?: number;
+        earlyDiscountsUsd?: number;
+        reversalsUsd?: number;
         realCashFlowUsd: number;
+        creditSharePct?: number;
+        historicalRecoveryPct?: number;
+        avgCollectionDays?: number | null;
         receivableBalanceUsd: number;
         overdueBalanceUsd: number;
         openAccountsCount: number;
         overdueCount: number;
+        defaultRatePct?: number;
+        par15Usd?: number;
+        par15Pct?: number;
         walletTotalUsd: number;
+        collectionsCurrency?: {
+            usdDirectUsd: number;
+            vesEquivUsd: number;
+            vesNativeTotal: number;
+        };
         collectionsByMethod: Array<{ method: string; amountUsd: number; count: number }>;
+        agingBuckets?: Array<{ id: string; label: string; count: number; amountUsd: number; sharePct: number }>;
+        byRatePolicy?: Array<{ policy: string; label: string; count: number; balanceUsd: number; sharePct: number }>;
+        byCreditType?: Array<{ type: string; label: string; count: number; balanceUsd: number; sharePct: number }>;
+        creditTimeline?: Array<{ key: string; label: string; originatedUsd: number; collectedUsd: number }>;
+        topDebtors?: Array<{
+            phone: string;
+            name: string;
+            balanceUsd: number;
+            overdueUsd: number;
+            openAccounts: number;
+            maxDaysOverdue: number;
+            lastPaymentAt: number | null;
+            creditLimit: number | null;
+            utilizationPct: number | null;
+        }>;
     } | null;
 }
 
@@ -715,7 +745,32 @@ export const computeLocalAdvancedStats = (params: {
 
         // Pago
         const methodStr = o.paymentMethod || 'Otros';
-        if (methodStr.includes('+')) {
+        if (Number(o.creditAmountUsd || 0) > 0.009 || o.creditAccountId) {
+            const credAmt = Math.min(tot, Math.max(0, Number(o.creditAmountUsd || 0)));
+            const cashAmt = Math.min(Math.max(0, tot - credAmt), Math.max(0, Number(o.cashPaidUsd || 0)));
+            const walletRem = Number(Math.max(0, tot - credAmt - cashAmt).toFixed(2));
+            if (credAmt > 0.009) {
+                const cur = paymentMap.get('Crédito / Fiado') || { total: 0, count: 0 };
+                cur.total += credAmt;
+                cur.count += 1;
+                paymentMap.set('Crédito / Fiado', cur);
+            }
+            if (cashAmt > 0.009) {
+                const mInit = methodStr.match(/Inicial\s*\(([^)]+)\)/i);
+                const initPm = (mInit && mInit[1]) ? mInit[1].trim() : 'Inicial en Caja';
+                const cur = paymentMap.get(initPm) || { total: 0, count: 0 };
+                cur.total += cashAmt;
+                cur.count += 1;
+                paymentMap.set(initPm, cur);
+            }
+            if (walletRem > 0.009) {
+                const cur = paymentMap.get('Saldo a Favor') || { total: 0, count: 0 };
+                cur.total += walletRem;
+                cur.count += 1;
+                paymentMap.set('Saldo a Favor', cur);
+            }
+        } else if (methodStr.includes('+')) {
+            let parsedAny = false;
             methodStr.split('+').forEach(part => {
                 const m = part.match(/\$\s*([0-9,.]+)/);
                 if (m && m[1]) {
@@ -726,9 +781,16 @@ export const computeLocalAdvancedStats = (params: {
                         cur.total += amt;
                         cur.count += 1;
                         paymentMap.set(name, cur);
+                        parsedAny = true;
                     }
                 }
             });
+            if (!parsedAny) {
+                const cur = paymentMap.get('Pago Mixto') || { total: 0, count: 0 };
+                cur.total += tot;
+                cur.count += 1;
+                paymentMap.set('Pago Mixto', cur);
+            }
         } else {
             const cleanName = methodStr.split('(')[0].trim() || 'Otros';
             const cur = paymentMap.get(cleanName) || { total: 0, count: 0 };
@@ -1341,6 +1403,17 @@ export const exportAdvancedStatsToExcel = (stats: AdvancedStatsResponse, branchL
         { Indicador: 'Ritmo Diario (Run Rate) ($/día)', Valor: k.dailyRunRate, Comparativa: `Proyección cierre de mes: $${k.monthlyForecast}` },
         { Indicador: 'GMROI Inventario', Valor: stats.inventoryIntelligence.gmroi, Comparativa: `Rotación anualizada: ${stats.inventoryIntelligence.annualizedTurnover}x` }
     ];
+    if (stats.treasury) {
+        const tr = stats.treasury;
+        summaryRows.push(
+            { Indicador: 'Flujo Real de Caja ($)', Valor: tr.realCashFlowUsd, Comparativa: `Contado + Inicial: $${tr.cashAtSaleUsd} | Abonos: $${tr.collectionsUsd}` },
+            { Indicador: 'Fiado Otorgado en Período ($)', Valor: tr.creditOriginatedUsd, Comparativa: `${tr.creditSharePct ?? 0}% sobre facturación neta` },
+            { Indicador: 'Abonos Cobrados en Período ($)', Valor: tr.collectionsUsd, Comparativa: `${tr.collectionsCount ?? 0} cobro(s)` },
+            { Indicador: 'Cartera por Cobrar Activa ($)', Valor: tr.receivableBalanceUsd, Comparativa: `${tr.openAccountsCount} cuenta(s) abierta(s)` },
+            { Indicador: 'Cartera en Mora ($)', Valor: tr.overdueBalanceUsd, Comparativa: `${tr.defaultRatePct ?? 0}% de cartera (${tr.overdueCount} vencidas)` },
+            { Indicador: 'Recuperación Histórica (%)', Valor: tr.historicalRecoveryPct ?? 0, Comparativa: tr.avgCollectionDays !== null && tr.avgCollectionDays !== undefined ? `Plazo real promedio: ${tr.avgCollectionDays} días` : 'Sin cuentas cerradas' }
+        );
+    }
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Resumen KPI');
 
     // 2. Hoja Serie Temporal
@@ -1452,6 +1525,29 @@ export const exportAdvancedStatsToExcel = (stats: AdvancedStatsResponse, branchL
             Inversion_Estimada_USD: r.estimatedReorderCost
         }));
         XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(restockRows), 'Reposicion Stock');
+    }
+
+    // 8. Hoja Cartera y Cobranza (solo si el plugin de créditos está activo)
+    if (stats.treasury) {
+        const tr = stats.treasury;
+        const aoa: any[][] = [
+            ['ANTIGÜEDAD DE CARTERA POR COBRAR', '', '', ''],
+            ['Tramo', 'Cuentas', 'Monto_USD', 'Participacion_Pct'],
+            ...(tr.agingBuckets || []).map(ab => [ab.label, ab.count, ab.amountUsd, ab.sharePct]),
+            [],
+            ['PRINCIPALES SALDOS POR COBRAR', '', '', '', '', '', ''],
+            ['Cliente', 'Telefono', 'Cuentas_Abiertas', 'Dias_Max_Mora', 'Saldo_Vencido_USD', 'Saldo_Total_USD', 'Uso_Cupo_Pct'],
+            ...(tr.topDebtors || []).map(d => [
+                d.name,
+                d.phone,
+                d.openAccounts,
+                d.maxDaysOverdue,
+                d.overdueUsd,
+                d.balanceUsd,
+                d.utilizationPct !== null && d.utilizationPct !== undefined ? `${d.utilizationPct}%` : 'Sin límite'
+            ])
+        ];
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'Cartera y Cobranza');
     }
 
     const cleanBranch = branchLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
