@@ -127,8 +127,8 @@ export const ManualCreditModal: React.FC<ManualCreditModalProps> = ({
       <div className="bg-white dark:bg-zinc-900 w-full max-w-md rounded-3xl shadow-2xl border border-gray-200/80 dark:border-white/10 overflow-hidden flex flex-col max-h-[92vh]">
         <div className="px-6 py-4 border-b border-gray-100 dark:border-white/5 flex items-center justify-between">
           <div>
-            <h3 className="text-base font-bold text-gray-900 dark:text-white">Nuevo registro de cuenta</h3>
-            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Cargo directo sin afectar inventario</p>
+            <h3 className="text-base font-bold text-gray-900 dark:text-white">Saldo o cargo manual</h3>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Solo registra deuda, no descuenta inventario. Para fiar productos usa el POS.</p>
           </div>
           <button type="button" onClick={onClose} className="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-white/10 text-gray-400 hover:text-gray-700 dark:hover:text-white">
             <X size={18} />

@@ -366,8 +366,8 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({ custom
                                 </div>
                                 <div className="flex items-center gap-2">
                                     {canIssue && (
-                                        <button type="button" onClick={() => setShowManualModal(true)} className="px-3 py-1.5 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-black text-xs font-bold flex items-center gap-1">
-                                            <Plus size={13} /> Nuevo fiado
+                                        <button type="button" onClick={() => setShowManualModal(true)} title="Registrar deuda o saldo manual sin descontar inventario" className="px-3 py-1.5 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-black text-xs font-bold flex items-center gap-1">
+                                            <Plus size={13} /> Saldo manual
                                         </button>
                                     )}
                                     {canCollect && creditDebtUsd > 0.009 && (

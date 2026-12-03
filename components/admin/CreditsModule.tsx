@@ -4,7 +4,7 @@ import {
   BookOpen, Search, Plus, DollarSign, MessageCircle, Printer, AlertTriangle,
   Wallet, RefreshCw, ShieldAlert, CheckCircle2, XCircle, RotateCcw, Calendar,
   Download, Settings as SettingsIcon, FileSpreadsheet, UserCheck, Lock, Unlock,
-  Image as ImageIcon, ChevronRight, ArrowLeft, Bell
+  Image as ImageIcon, ChevronRight, ArrowLeft, Bell, ShoppingBag
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useStore } from '../../context/StoreContext';
@@ -30,7 +30,7 @@ import {
 
 type CreditsTab = 'libreta' | 'captures' | 'arqueo' | 'config';
 
-export const CreditsModule: React.FC = () => {
+export const CreditsModule: React.FC<{ onOpenPos?: () => void }> = ({ onOpenPos }) => {
   const {
     settings, updateSettings, currentUser, currentBranch, branches,
     exchangeRate, exchangeRateEuro, exchangeRateParalelo, activeExchangeRate,
@@ -385,7 +385,7 @@ export const CreditsModule: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => { loadSummary(); refreshStoreData(); }}
@@ -395,13 +395,25 @@ export const CreditsModule: React.FC = () => {
             <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
           </button>
           {canIssue && (
-            <button
-              type="button"
-              onClick={() => setShowManualModal(true)}
-              className="px-4 py-2.5 rounded-xl bg-ios-blue hover:brightness-110 text-white text-sm font-bold shadow-sm flex items-center gap-1.5 transition-all active:scale-95"
-            >
-              <Plus size={16} strokeWidth={2.5} /> Nuevo fiado
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setShowManualModal(true)}
+                title="Registrar deuda anterior o cargo sin descontar inventario"
+                className="px-3.5 py-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-white/5 text-xs font-bold flex items-center gap-1.5 transition-all"
+              >
+                <Plus size={15} /> Saldo manual
+              </button>
+              {onOpenPos && (
+                <button
+                  type="button"
+                  onClick={onOpenPos}
+                  className="px-4 py-2.5 rounded-xl bg-ios-blue hover:brightness-110 text-white text-sm font-bold shadow-sm flex items-center gap-1.5 transition-all active:scale-95"
+                >
+                  <ShoppingBag size={15} /> Fiar en POS
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -520,7 +532,7 @@ export const CreditsModule: React.FC = () => {
             ) : rows.length === 0 ? (
               <div className="p-12 text-center space-y-1.5">
                 <p className="text-sm font-bold text-gray-700 dark:text-gray-200">Sin registros en esta vista</p>
-                <p className="text-xs text-gray-400">Registra una venta a crédito desde el POS o pulsa "Nuevo fiado".</p>
+                <p className="text-xs text-gray-400">Registra una venta fiada desde el POS o anota un saldo manual anterior.</p>
               </div>
             ) : (
               <div className="divide-y divide-gray-100 dark:divide-white/5">

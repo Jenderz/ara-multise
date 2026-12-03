@@ -296,7 +296,9 @@ export const Admin = () => {
 
                 {activeTab === 'orders' && hasPermission('orders') && <OrdersModule orders={orders} updateOrder={updateOrder} settings={settings} />}
                 {activeTab === 'transactions' && hasPermission('orders') && <TransactionsModule />}
-                {activeTab === 'credits' && isCreditsPluginEnabled(settings) && hasPermission('credits') && <CreditsModule />}
+                {activeTab === 'credits' && isCreditsPluginEnabled(settings) && hasPermission('credits') && (
+                    <CreditsModule onOpenPos={hasPermission('pos') ? () => setActiveTab('pos') : undefined} />
+                )}
                 {activeTab === 'customers' && hasPermission('customers') && (
                     <CRMHub orders={orders} crmState={crmState} onRefreshCrmState={loadCrmState} />
                 )}
