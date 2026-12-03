@@ -1,0 +1,145 @@
+services:
+  evolution-api:
+    container_name: ara_evolution_api
+    image: evoapicloud/evolution-api:v2.3.8
+    restart: unless-stopped
+    mem_limit: 4g
+    cpus: "3.0"
+    depends_on:
+      evolution-postgres:
+        condition: service_healthy
+      evolution-redis:
+        condition: service_healthy
+    ports:
+      - "${EVO_BIND_IP:-127.0.0.1}:${EVO_LOCAL_PORT:-18080}:8080"
+    volumes:
+      - evolution_instances:/evolution/instances
+    environment:
+      # --- Servidor y Logs ---
+      SERVER_TYPE: http
+      SERVER_PORT: 8080
+      SERVER_URL: ${SERVER_URL:-http://localhost:8080}
+      DOCKER_ENV: "true"
+      TZ: America/Caracas
+      LOG_LEVEL: ERROR,WARN
+      LOG_COLOR: "false"
+      LOG_BAILEYS: error
+
+      # --- Autenticación Global (Solo conocida por Super-Admin en VPS 1) ---
+      AUTHENTICATION_TYPE: apikey
+      AUTHENTICATION_API_KEY: ${AUTHENTICATION_API_KEY}
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
+
+      # --- Base de Datos PostgreSQL (Solo sesiones/instancias; historial vive en ARA) ---
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@evolution-postgres:5432/${POSTGRES_DB}?schema=public
+      DATABASE_CONNECTION_CLIENT_NAME: ara_evolution
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "false"
+      DATABASE_SAVE_MESSAGE_UPDATE: "false"
+      DATABASE_SAVE_DATA_CONTACTS: "false"
+      DATABASE_SAVE_DATA_CHATS: "false"
+      DATABASE_SAVE_DATA_LABELS: "false"
+      DATABASE_SAVE_IS_ON_WHATSAPP: "false"
+
+      # --- Caché Redis ---
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: redis://evolution-redis:6379/0
+      CACHE_REDIS_PREFIX_KEY: ara_evo
+      CACHE_REDIS_SAVE_INSTANCES: "true"
+      CACHE_LOCAL_ENABLED: "false"
+
+      # --- Webhooks por instancia (no global) ---
+      WEBHOOK_GLOBAL_ENABLED: "false"
+      DEL_INSTANCE: "false"
+
+      # --- Proxy global opcional (recomendado: configurar por instancia vía API) ---
+      PROXY_ENABLED: ${PROXY_ENABLED:-false}
+      PROXY_HOST: ${PROXY_HOST:-}
+      PROXY_PORT: ${PROXY_PORT:-}
+      PROXY_PROTOCOL: ${PROXY_PROTOCOL:-socks5}
+      PROXY_USERNAME: ${PROXY_USERNAME:-}
+      PROXY_PASSWORD: ${PROXY_PASSWORD:-}
+    networks:
+      - evolution-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  evolution-postgres:
+    container_name: ara_evolution_postgres
+    image: postgres:16-alpine
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: "1.0"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    command: ["postgres", "-c", "max_connections=300"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - evolution-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  evolution-redis:
+    container_name: ara_evolution_redis
+    image: redis:7-alpine
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: "0.5"
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "384mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - evolution-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  uptime-kuma:
+    container_name: ara_uptime_kuma
+    image: louislam/uptime-kuma:1
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: "0.5"
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - kuma_data:/app/data
+    networks:
+      - evolution-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+volumes:
+  evolution_instances:
+  postgres_data:
+  redis_data:
+  kuma_data:
+
+networks:
+  evolution-net:
+    driver: bridge

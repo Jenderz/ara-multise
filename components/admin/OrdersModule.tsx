@@ -174,6 +174,13 @@ export const OrdersModule = ({ updateOrder, settings }: any) => {
                                             <div className="w-10 h-10 bg-gray-100 dark:bg-white/10 rounded-full flex items-center justify-center"><ShoppingCart size={20} className="text-ios-blue" /></div>
                                             <div><h3 className="font-bold text-lg dark:text-white">#{order.id.slice(0, 8)}</h3><p className="text-xs text-gray-400">{new Date(order.date).toLocaleDateString()} • {new Date(order.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p></div>
                                             <Badge color={order.status === 'pending' ? 'blue' : order.status === 'completed' ? 'green' : 'red'} className="ml-2">{order.status === 'pending' ? 'Pendiente' : order.status === 'completed' ? 'Completado' : 'Cancelado'}</Badge>
+                                            {order.paymentStatus && order.paymentStatus !== 'paid' && (
+                                                <Badge color={order.paymentStatus === 'credit_paid' ? 'green' : 'orange'} className="ml-1">
+                                                    {order.paymentStatus === 'credit_paid'
+                                                        ? 'Fiado Saldado'
+                                                        : `Fiado · Debe $${Number(order.creditAmountUsd || 0).toFixed(2)}`}
+                                                </Badge>
+                                            )}
                                         </div>
                                         <div className="grid grid-cols-2 gap-4 text-sm bg-gray-50 dark:bg-white/5 p-3 rounded-xl border border-gray-100 dark:border-white/5">
                                             <div><p className="text-[10px] text-gray-400 uppercase font-bold">Cliente</p><p className="font-bold dark:text-white truncate">{order.customerName}</p></div>

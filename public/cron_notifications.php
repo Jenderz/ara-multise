@@ -29,14 +29,20 @@ try {
         exit();
     }
 
-    // 2. Cargar entorno y dependencias
-    if (file_exists(__DIR__ . '/lib/config.php')) {
-        require_once __DIR__ . '/lib/config.php';
-    } elseif (file_exists(__DIR__ . '/lib/config.example.php')) {
-        require_once __DIR__ . '/lib/config.example.php';
-    } else {
-        throw new \RuntimeException('No se encontró el archivo de configuración config.php en lib/');
+    // 2. Cargar entorno y dependencias (soporte multi-tenant por CLI o FastCGI)
+    if ($isCli && !empty($argv)) {
+        foreach (array_slice($argv, 1) as $arg) {
+            if (strpos($arg, '--tenant=') === 0) {
+                $_SERVER['ARA_TENANT_DIR'] = substr($arg, 9);
+                break;
+            } elseif (strpos($arg, '-') !== 0) {
+                $_SERVER['ARA_TENANT_DIR'] = $arg;
+                break;
+            }
+        }
     }
+
+    require_once __DIR__ . '/lib/tenant.php';
 
     if (!file_exists(__DIR__ . '/lib/schema.php')) {
         throw new \RuntimeException('No se encontró el archivo lib/schema.php');
@@ -51,13 +57,10 @@ try {
     $pdo = getDBConnection();
 
     // Asegurar que las tablas existan si es una instalación limpia
-    $schemaLock = __DIR__ . '/.schema_version';
-    $currentSchemaVersion = 12;
-    if (!file_exists($schemaLock) || intval(@file_get_contents($schemaLock)) < $currentSchemaVersion) {
-        if (function_exists('checkAndMigrateDB')) {
-            checkAndMigrateDB($pdo);
-            @file_put_contents($schemaLock, strval($currentSchemaVersion));
-        }
+    if (function_exists('ensureTenantSchemaMigrated')) {
+        ensureTenantSchemaMigrated($pdo, TENANT_SCHEMA_LOCK);
+    } elseif (function_exists('checkAndMigrateDB')) {
+        checkAndMigrateDB($pdo);
     }
 
     // 3. Ejecutar automatización de carritos abandonados (> 2 horas)

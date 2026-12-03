@@ -372,7 +372,7 @@ export const Card: React.FC<CardProps> = ({ children, className = '', onClick })
 
 interface BadgeProps {
   children?: ReactNode;
-  color?: 'blue' | 'green' | 'red' | 'gray';
+  color?: 'blue' | 'green' | 'red' | 'gray' | 'orange' | 'purple';
   className?: string;
 }
 
@@ -382,6 +382,8 @@ export const Badge: React.FC<BadgeProps> = ({ children, color = 'blue', classNam
     green: 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300',
     red: 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300',
     gray: 'bg-gray-100 dark:bg-white/10 text-gray-700 dark:text-gray-300',
+    orange: 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300',
+    purple: 'bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300',
   };
   return (
     <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider ${colors[color]} ${className}`}>

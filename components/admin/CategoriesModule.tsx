@@ -1,7 +1,7 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { Card, Input, Button, ImageUploader } from '../UIComponents';
 import { generateId } from './Shared';
-import { Plus, Trash2, Package, Edit2, Save, ZoomIn, ZoomOut, RotateCcw, Check, X, Move, Crop, Sparkles } from 'lucide-react';
+import { Plus, Trash2, Package, Edit2, Save, ZoomIn, ZoomOut, RotateCcw, Check, X, Move, Crop } from 'lucide-react';
 import { Category, Product } from '../../types';
 import { useStore } from '../../context/StoreContext';
 import { api } from '../../services/api';
@@ -526,11 +526,15 @@ export const CategoriesModule = ({ categories, products, addCategory, updateCate
         setIsCreatingInModal(false);
     };
 
-    const handleDelete = (cat: Category) => {
+    const handleDelete = async (cat: Category) => {
         if (window.confirm(`¿Eliminar la categoría "${cat.name}"? Los productos asociados se conservarán en el catálogo general.`)) {
-            deleteCategory(cat.id);
-            if (editingId === cat.id) {
-                handleCancel();
+            try {
+                await deleteCategory(cat.id);
+                if (editingId === cat.id) {
+                    handleCancel();
+                }
+            } catch (err: any) {
+                alert(err?.message || 'No se pudo eliminar la categoría.');
             }
         }
     };
@@ -588,7 +592,7 @@ export const CategoriesModule = ({ categories, products, addCategory, updateCate
                     <Card className="hidden sm:block p-6 rounded-[2rem] shadow-sm border border-gray-100 dark:border-white/5">
                         <div className="flex items-center justify-between mb-4">
                             <h3 className="font-bold text-sm text-gray-700 dark:text-gray-200 flex items-center gap-2">
-                                <Sparkles size={16} className="text-ios-blue" />
+                                <Plus size={16} className="text-ios-blue" />
                                 {editingId ? 'Editando Categoría en Línea' : 'Creación Rápida de Categoría'}
                             </h3>
                             {editingId && (

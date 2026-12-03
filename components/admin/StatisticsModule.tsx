@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { useStore } from '../../context/StoreContext'; 
 import { Activity, Package, DollarSign, Store, MapPin, Trophy } from 'lucide-react';
 import { Order, Product, Customer } from '../../types';
-import { FinancialAnalytics } from './statistics/FinancialAnalytics';
+import { AdvancedAnalytics } from './statistics/AdvancedAnalytics';
 import { InventoryAnalytics } from './statistics/InventoryAnalytics';
 import { SellersAnalytics } from './statistics/SellersAnalytics';
 
@@ -46,7 +46,7 @@ export const StatisticsModule = ({ orders, products, customers, categories }: { 
             </div>
 
             {viewMode === 'financial' ? (
-                <FinancialAnalytics orders={orders} products={products} onNavigateToSellers={() => setViewMode('sellers')} />
+                <AdvancedAnalytics orders={orders} products={products} customers={customers} onNavigateToSellers={() => setViewMode('sellers')} />
             ) : viewMode === 'inventory' ? (
                 <InventoryAnalytics products={products} />
             ) : (

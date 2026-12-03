@@ -1,6 +1,6 @@
 
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import { Product, CartItem, Customer, PaymentMethod, Order } from '../types';
+import { Product, CartItem, Customer, PaymentMethod, Order, CreditPlanInput } from '../types';
 import { useStore } from './StoreContext';
 import { useAuth } from './AuthContext';
 import { useProduct } from './ProductContext';
@@ -24,6 +24,7 @@ interface POSContextType {
 
     prepareCheckout: (details: any) => void;
     confirmCheckout: () => Promise<void>;
+    processCreditCheckout: (details: any, creditPlan: CreditPlanInput) => Promise<void>;
 
     checkoutModalOpen: boolean;
     setCheckoutModalOpen: (v: boolean) => void;
@@ -337,7 +338,8 @@ export const POSProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
                 checkoutDetails.advisorName || undefined,
                 checkoutDetails.advisorCommission || 0,
                 checkoutDetails.advisorRate || 0,
-                checkoutDetails.customerCedula || undefined
+                checkoutDetails.customerCedula || undefined,
+                checkoutDetails.walletUsedUsd > 0 ? { walletUsedUsd: checkoutDetails.walletUsedUsd } : undefined
             );
 
             const orderId = orderResult.orderId;
@@ -408,6 +410,110 @@ export const POSProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
     };
 
+    const processCreditCheckout = async (details: any, creditPlan: CreditPlanInput) => {
+        const finalTotal = details.totalOverride !== undefined ? details.totalOverride : total;
+        const subtotalCalc = cart.reduce((sum, item) => sum + ((item.originalPrice !== undefined && item.originalPrice > item.price ? item.originalPrice : item.price) * (item.quantity || 1)), 0);
+        const discountAmount = Math.max(0, subtotalCalc - finalTotal);
+
+        const allowNegative = settings?.allowNegativeStock === true;
+        if (!allowNegative) {
+            for (const item of cart) {
+                if (item.trackStock !== false && item.maxStock !== undefined && item.quantity > item.maxStock) {
+                    addNotification({
+                        title: 'Stock Insuficiente',
+                        body: `No hay suficiente stock de "${item.productTitle}". Disponible: ${item.maxStock}, Solicitado: ${item.quantity}.`,
+                        type: 'warning'
+                    });
+                    throw new Error('Stock insuficiente');
+                }
+            }
+        }
+
+        try {
+            const cashierId = currentUser?.id || 'web-client';
+            const cashierName = currentUser?.name || 'Venta Mostrador';
+            const downAmt = Number(creditPlan.downPaymentUsd || 0);
+            const walletAmt = Number(creditPlan.walletUsedUsd || details.walletUsedUsd || 0);
+            const pmLabel = downAmt > 0
+                ? `Fiado + Inicial (${creditPlan.downPaymentMethod || 'Caja'})`
+                : 'Fiado / Crédito';
+
+            const orderResult = await createOrder(
+                details.name,
+                details.phone,
+                details.finalAddress || '',
+                cart,
+                finalTotal,
+                pmLabel,
+                'completed',
+                discountAmount,
+                'pos',
+                currentBranch?.id || 1,
+                cashierId,
+                cashierName,
+                details.sellerCommission || 0,
+                details.commissionRate || 0,
+                undefined,
+                details.advisorId || undefined,
+                details.advisorName || undefined,
+                details.advisorCommission || 0,
+                details.advisorRate || 0,
+                details.customerCedula || undefined,
+                { creditPlan, walletUsedUsd: walletAmt }
+            );
+
+            if (!orderResult.hasSnapshot) {
+                cart.forEach(item => {
+                    if (item.productId && !item.productId.startsWith('custom') && !item.productId.startsWith('manual-')) {
+                        adjustStockLocally(item.productId, -(item.quantity || 1), item.variantId);
+                    }
+                });
+            }
+
+            const cr = orderResult.credit;
+            const completedOrder: Order = {
+                id: orderResult.orderId,
+                customerName: details.name || 'Cliente',
+                customerPhone: details.phone || '',
+                customerAddress: details.finalAddress || '',
+                items: [...cart],
+                total: finalTotal,
+                subtotal: subtotalCalc,
+                discount: discountAmount,
+                paymentMethod: pmLabel,
+                deliveryMethod: 'pos',
+                sellerId: cashierId,
+                sellerName: cashierName,
+                sellerCommission: details.sellerCommission || 0,
+                commissionRate: details.commissionRate || 0,
+                advisorId: details.advisorId || undefined,
+                advisorName: details.advisorName || undefined,
+                advisorCommission: details.advisorCommission || 0,
+                advisorRate: details.advisorRate || 0,
+                branchId: currentBranch?.id || 1,
+                date: orderResult.date,
+                status: 'completed',
+                paymentStatus: (cr?.payment_status as Order['paymentStatus']) || (downAmt > 0 ? 'credit_partial' : 'credit_unpaid'),
+                creditAccountId: cr?.credit_account_id || undefined,
+                cashPaidUsd: Number(cr?.cash_paid_usd ?? downAmt),
+                creditAmountUsd: Number(cr?.credit_amount_usd ?? Math.max(0, finalTotal - downAmt - walletAmt)),
+            };
+
+            setLastCompletedOrder(completedOrder);
+            setTicketModalOpen(true);
+            addNotification({
+                title: 'Fiado Anotado',
+                body: `${cr?.credit_code ? `Cuenta ${cr.credit_code} · ` : ''}Ticket #${orderResult.orderId}`,
+                type: 'success'
+            });
+            setCart([]);
+        } catch (error: any) {
+            const msg = error.message || 'No se pudo registrar el fiado.';
+            addNotification({ title: 'Error al fiar', body: msg, type: 'warning' });
+            throw error;
+        }
+    };
+
     // --- UI HELPERS ---
     useEffect(() => {
         const handleSnapshot = (e: any) => {
@@ -440,7 +546,7 @@ export const POSProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         <POSContext.Provider value={{
             cart, addToCart, updateQuantity, updateItemDiscount, removeFromCart, clearCart,
             parkedOrders, parkOrder, restoreOrder, deleteParkedOrder,
-            prepareCheckout, confirmCheckout,
+            prepareCheckout, confirmCheckout, processCreditCheckout,
             checkoutModalOpen, setCheckoutModalOpen, checkoutDetails,
             variantModalOpen, setVariantModalOpen, selectedProduct, openVariantModal,
             total, totalBs,

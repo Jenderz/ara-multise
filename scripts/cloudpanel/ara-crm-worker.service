@@ -1,0 +1,24 @@
+[Unit]
+Description=ARA CRM Multitenant Worker (WhatsApp + IA + Campañas)
+After=network.target mysql.service mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ara-core
+Group=ara-core
+WorkingDirectory=/home/ara-core/core/current
+ExecStart=/usr/bin/php8.3 /home/ara-core/core/current/cli/ara-crm-worker.php --tenants-dir=/home/ara-core/tenants
+Restart=always
+RestartSec=3
+StandardOutput=append:/home/ara-core/logs/ara-crm-worker.log
+StandardError=append:/home/ara-core/logs/ara-crm-worker.log
+
+# Blindaje básico de proceso
+# PrivateTmp=false es obligatorio para compartir /tmp/ara_rates_cache.json con PHP-FPM
+NoNewPrivileges=true
+PrivateTmp=false
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -1,6 +1,6 @@
 
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import { CartItem, Order, Customer, Coupon, Product } from '../types';
+import { CartItem, Order, Customer, Coupon, Product, CreditPlanInput } from '../types';
 import { api } from '../services/api';
 import { useAuth } from './AuthContext';
 import { useSettings } from './SettingsContext';
@@ -13,6 +13,14 @@ export interface CreateOrderResult {
     orderId: string;
     hasSnapshot: boolean;
     date: number;
+    crmAutoSent: boolean;
+    credit?: {
+        payment_status?: string;
+        credit_account_id?: string | null;
+        credit_code?: string;
+        cash_paid_usd?: number;
+        credit_amount_usd?: number;
+    } | null;
 }
 
 interface CartContextType {
@@ -32,16 +40,16 @@ interface CartContextType {
     updateCartQuantity: (cartId: string, delta: number) => void;
     clearCart: () => void;
 
-    createOrder: (customerName: string, customerPhone: string, customerAddress: string, items?: CartItem[], total?: number, paymentMethod?: string, status?: 'pending' | 'completed' | 'cancelled', discount?: number, deliveryMethod?: 'delivery' | 'pickup' | 'pos', pickupBranchId?: number, sellerId?: string, sellerName?: string, sellerCommission?: number, commissionRate?: number, couponCode?: string, advisorId?: string, advisorName?: string, advisorCommission?: number, advisorRate?: number, customerCedula?: string) => Promise<CreateOrderResult>;
+    createOrder: (customerName: string, customerPhone: string, customerAddress: string, items?: CartItem[], total?: number, paymentMethod?: string, status?: 'pending' | 'completed' | 'cancelled', discount?: number, deliveryMethod?: 'delivery' | 'pickup' | 'pos', pickupBranchId?: number, sellerId?: string, sellerName?: string, sellerCommission?: number, commissionRate?: number, couponCode?: string, advisorId?: string, advisorName?: string, advisorCommission?: number, advisorRate?: number, customerCedula?: string, creditOptions?: { creditPlan?: CreditPlanInput; walletUsedUsd?: number }) => Promise<CreateOrderResult>;
     updateOrder: (order: Order, processStock?: boolean) => Promise<void>;
-    deleteOrder: (id: string) => void;
+    deleteOrder: (id: string) => Promise<void>;
 
     updateCustomer: (customer: Customer) => Promise<void>;
-    deleteCustomer: (phone: string) => void;
+    deleteCustomer: (phone: string) => Promise<void>;
 
-    addCoupon: (coupon: Coupon) => void;
-    toggleCoupon: (code: string) => void;
-    deleteCoupon: (code: string) => void;
+    addCoupon: (coupon: Coupon) => Promise<void>;
+    toggleCoupon: (code: string) => Promise<void>;
+    deleteCoupon: (code: string) => Promise<void>;
 
     toggleWishlist: (productId: string) => void;
 
@@ -171,7 +179,8 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         advisorName?: string,
         advisorCommission?: number,
         advisorRate?: number,
-        customerCedula?: string
+        customerCedula?: string,
+        creditOptions?: { creditPlan?: CreditPlanInput; walletUsedUsd?: number }
     ): Promise<CreateOrderResult> => {
         const finalItems = items && items.length > 0 ? items : [...cart];
 
@@ -280,21 +289,40 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
         // Await order persistence to ensure data reaches server before any potential reload
         let hasSnapshot = false;
+        let crmAutoSent = false;
         let orderDate = newOrder.date;
+        let creditResult: CreateOrderResult['credit'] = null;
         try {
             const pushEndpoint = localStorage.getItem('ara_push_endpoint');
             const orderPayload: any = {
                 ...newOrder,
+                ...(customerCedula ? { customerCedula } : {}),
+                ...(creditOptions?.creditPlan ? { creditPlan: creditOptions.creditPlan } : {}),
+                ...(creditOptions?.walletUsedUsd ? { walletUsedUsd: creditOptions.walletUsedUsd } : {}),
                 ...(pushEndpoint && { pushEndpoint })
             };
             const saveRes: any = await api.saveOrder(orderPayload, true);
-            if (saveRes?.date) {
-                orderDate = Number(saveRes.date);
+            crmAutoSent = Boolean(saveRes?.crm_auto_sent);
+            creditResult = saveRes?.credit || null;
+            if (saveRes?.date || creditResult) {
+                if (saveRes?.date) orderDate = Number(saveRes.date);
                 setOrders(prev => {
-                    const newState = prev.map(o => o.id === newOrder.id ? { ...o, date: orderDate } : o);
+                    const newState = prev.map(o => o.id === newOrder.id ? {
+                        ...o,
+                        date: orderDate,
+                        ...(creditResult ? {
+                            paymentStatus: creditResult.payment_status as Order['paymentStatus'],
+                            creditAccountId: creditResult.credit_account_id || undefined,
+                            cashPaidUsd: Number(creditResult.cash_paid_usd ?? 0),
+                            creditAmountUsd: Number(creditResult.credit_amount_usd ?? 0),
+                        } : {})
+                    } : o);
                     updateLocalCache('orders', newState);
                     return newState;
                 });
+            }
+            if (creditResult) {
+                window.dispatchEvent(new CustomEvent('ara:credits_updated', { detail: creditResult }));
             }
             if (saveRes?.stockAfter && typeof saveRes.stockAfter === 'object' && Object.keys(saveRes.stockAfter).length > 0) {
                 hasSnapshot = true;
@@ -320,6 +348,8 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             if (existingIndex >= 0) {
                 const existing = prev[existingIndex];
                 const finalCedula = resolvedCedula || existing.cedula || '';
+                const usedWallet = Number(creditOptions?.walletUsedUsd || creditOptions?.creditPlan?.walletUsedUsd || 0);
+                const newCreditBal = Number(creditResult?.credit_amount_usd || 0);
                 const updatedCustomer: Customer = { 
                     ...existing, 
                     name: customerName, 
@@ -328,7 +358,9 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                     totalSpent: (Number(existing.totalSpent) || 0) + orderTotal, 
                     orderCount: (Number(existing.orderCount) || 0) + 1, 
                     lastOrderDate: orderDate, 
-                    orderIds: [newOrder.id, ...(existing.orderIds || [])] 
+                    orderIds: [newOrder.id, ...(existing.orderIds || [])],
+                    ...(usedWallet > 0 ? { walletBalanceUsd: Math.max(0, Number(existing.walletBalanceUsd || 0) - usedWallet) } : {}),
+                    ...(newCreditBal > 0 ? { creditBalanceUsd: Number((Number(existing.creditBalanceUsd || 0) + newCreditBal).toFixed(2)) } : {}),
                 };
                 newState = [...prev];
                 newState[existingIndex] = updatedCustomer;
@@ -342,7 +374,8 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                     totalSpent: orderTotal, 
                     orderCount: 1, 
                     lastOrderDate: orderDate, 
-                    orderIds: [newOrder.id] 
+                    orderIds: [newOrder.id],
+                    ...(Number(creditResult?.credit_amount_usd || 0) > 0 ? { creditBalanceUsd: Number(creditResult?.credit_amount_usd || 0) } : {}),
                 };
                 api.saveCustomer(newCustomer).catch(console.error);
                 newState = [newCustomer, ...prev];
@@ -355,7 +388,9 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return {
             orderId: newOrder.id,
             hasSnapshot,
-            date: orderDate
+            date: orderDate,
+            crmAutoSent,
+            credit: creditResult
         };
     };
 
@@ -398,18 +433,35 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
     };
 
-    const deleteOrder = (id: string) => {
-        // --- AUDITORÍA DE ELIMINACIÓN ---
-        try {
-            logActivity('other', `Eliminó Pedido #${id.slice(0, 8)}`);
-        } catch (e) { }
+    const deleteOrder = async (id: string): Promise<void> => {
+        const deletedIdx = orders.findIndex(o => o.id === id);
+        const deletedOrder = deletedIdx !== -1 ? orders[deletedIdx] : undefined;
 
         setOrders(prev => {
             const newState = prev.filter(o => o.id !== id);
             updateLocalCache('orders', newState);
             return newState;
         });
-        api.deleteOrder(id).catch(console.error);
+
+        try {
+            await api.deleteOrder(id);
+            try {
+                logActivity('other', `Eliminó Pedido #${id.slice(0, 8)}`);
+            } catch (e) { }
+        } catch (error) {
+            if (deletedOrder) {
+                setOrders(prev => {
+                    if (prev.some(o => o.id === deletedOrder.id)) return prev;
+                    const next = [...prev];
+                    const insertAt = deletedIdx >= 0 && deletedIdx <= next.length ? deletedIdx : 0;
+                    next.splice(insertAt, 0, deletedOrder);
+                    updateLocalCache('orders', next);
+                    return next;
+                });
+            }
+            console.error('Error al eliminar pedido:', error);
+            throw error;
+        }
     };
 
     const updateCustomer = async (customer: Customer) => {
@@ -430,16 +482,35 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         await api.saveCustomer(customer);
     };
 
-    const deleteCustomer = (phone: string) => {
+    const deleteCustomer = async (phone: string): Promise<void> => {
+        const deletedIdx = customers.findIndex(c => c.phone === phone);
+        const deletedCust = deletedIdx !== -1 ? customers[deletedIdx] : undefined;
+
         setCustomers(prev => {
             const newState = prev.filter(c => c.phone !== phone);
             updateLocalCache('customers', newState);
             return newState;
         });
-        api.deleteCustomer(phone).catch(console.error);
+
+        try {
+            await api.deleteCustomer(phone);
+        } catch (error) {
+            if (deletedCust) {
+                setCustomers(prev => {
+                    if (prev.some(c => c.phone === deletedCust.phone)) return prev;
+                    const next = [...prev];
+                    const insertAt = deletedIdx >= 0 && deletedIdx <= next.length ? deletedIdx : 0;
+                    next.splice(insertAt, 0, deletedCust);
+                    updateLocalCache('customers', next);
+                    return next;
+                });
+            }
+            console.error('Error al eliminar cliente:', error);
+            throw error;
+        }
     };
 
-    const addCoupon = (coupon: Coupon) => {
+    const addCoupon = async (coupon: Coupon): Promise<void> => {
         const cleanCoupon: Coupon = {
             code: coupon.code.toUpperCase().replace(/\s/g, ''),
             discountType: coupon.discountType || 'percentage',
@@ -447,21 +518,41 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             active: coupon.active !== undefined ? Boolean(coupon.active) : true
         };
         setCoupons(prev => [...prev.filter(c => c.code !== cleanCoupon.code), cleanCoupon]);
-        api.saveCoupon(cleanCoupon).catch(console.error);
+        try {
+            await api.saveCoupon(cleanCoupon);
+        } catch (error) {
+            setCoupons(prev => prev.filter(c => c.code !== cleanCoupon.code));
+            console.error('Error al guardar cupón:', error);
+            throw error;
+        }
     };
-    const toggleCoupon = (code: string) => {
-        setCoupons(prev => prev.map(c => {
-            if (c.code === code) {
-                const updated = { ...c, active: !c.active };
-                api.saveCoupon(updated).catch(console.error);
-                return updated;
-            }
-            return c;
-        }));
+
+    const toggleCoupon = async (code: string): Promise<void> => {
+        const existing = coupons.find(c => c.code === code);
+        if (!existing) return;
+        const updatedCoupon: Coupon = { ...existing, active: !existing.active };
+        setCoupons(prev => prev.map(c => c.code === code ? updatedCoupon : c));
+        try {
+            await api.saveCoupon(updatedCoupon);
+        } catch (error) {
+            setCoupons(prev => prev.map(c => c.code === code ? existing : c));
+            console.error('Error al cambiar estado de cupón:', error);
+            throw error;
+        }
     };
-    const deleteCoupon = (code: string) => {
+
+    const deleteCoupon = async (code: string): Promise<void> => {
+        const deletedCoup = coupons.find(c => c.code === code);
         setCoupons(prev => prev.filter(c => c.code !== code));
-        api.deleteCoupon(code).catch(console.error);
+        try {
+            await api.deleteCoupon(code);
+        } catch (error) {
+            if (deletedCoup) {
+                setCoupons(prev => prev.some(c => c.code === deletedCoup.code) ? prev : [...prev, deletedCoup]);
+            }
+            console.error('Error al eliminar cupón:', error);
+            throw error;
+        }
     };
 
     return (

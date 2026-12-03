@@ -10,7 +10,7 @@ import {
     Tag, 
     Search, 
     RefreshCcw, 
-    Sparkles, 
+    CheckCircle2, 
     TrendingDown, 
     X, 
     Check, 
@@ -20,7 +20,8 @@ import {
     MapPin,
     Calendar,
     Layers,
-    Info
+    Info,
+    MessageCircle
 } from 'lucide-react';
 
 interface StagnantStockAnalyticsProps {
@@ -28,7 +29,7 @@ interface StagnantStockAnalyticsProps {
 }
 
 export const StagnantStockAnalytics: React.FC<StagnantStockAnalyticsProps> = ({ onProductUpdated }) => {
-    const { currentBranch, branches, userRole } = useStore();
+    const { currentBranch, branches, userRole, settings } = useStore();
     const isGlobalView = currentBranch?.id === 0;
 
     // Estados de filtrado
@@ -346,8 +347,8 @@ export const StagnantStockAnalytics: React.FC<StagnantStockAnalyticsProps> = ({ 
                     </div>
                 ) : filteredItems.length === 0 ? (
                     <div className="py-16 text-center text-gray-400">
-                        <Sparkles size={36} className="mx-auto mb-2 text-green-500" />
-                        <p className="font-black text-gray-800 dark:text-white text-base">¡Excelente rotación de inventario!</p>
+                        <CheckCircle2 size={36} className="mx-auto mb-2 text-green-500" />
+                        <p className="font-black text-gray-800 dark:text-white text-base">Buena rotación de inventario</p>
                         <p className="text-xs text-gray-500 mt-1 max-w-md mx-auto">
                             No se encontraron productos estancados en el periodo de {periodDays} días con los filtros actuales.
                         </p>
@@ -469,17 +470,41 @@ export const StagnantStockAnalytics: React.FC<StagnantStockAnalyticsProps> = ({ 
 
                                             {/* Acción Rápida */}
                                             <td className="py-3 px-4 text-center">
-                                                <button
-                                                    onClick={() => openOfferModal(item)}
-                                                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 mx-auto shadow-sm ${
-                                                        hasActiveOffer
-                                                            ? 'bg-green-50 hover:bg-green-100 text-green-700 dark:bg-green-900/20 dark:hover:bg-green-900/30 dark:text-green-400 border border-green-200 dark:border-green-800/40'
-                                                            : 'bg-orange-50 hover:bg-orange-100 text-orange-700 dark:bg-orange-900/20 dark:hover:bg-orange-900/30 dark:text-orange-400 border border-orange-200 dark:border-orange-800/40'
-                                                    }`}
-                                                >
-                                                    <Tag size={13} />
-                                                    <span>{hasActiveOffer ? 'Modificar Oferta' : 'Liquidar / Ofertar'}</span>
-                                                </button>
+                                                <div className="flex items-center justify-center gap-1.5">
+                                                    <button
+                                                        onClick={() => openOfferModal(item)}
+                                                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm ${
+                                                            hasActiveOffer
+                                                                ? 'bg-green-50 hover:bg-green-100 text-green-700 dark:bg-green-900/20 dark:hover:bg-green-900/30 dark:text-green-400 border border-green-200 dark:border-green-800/40'
+                                                                : 'bg-orange-50 hover:bg-orange-100 text-orange-700 dark:bg-orange-900/20 dark:hover:bg-orange-900/30 dark:text-orange-400 border border-orange-200 dark:border-orange-800/40'
+                                                        }`}
+                                                    >
+                                                        <Tag size={13} />
+                                                        <span>{hasActiveOffer ? 'Modificar Oferta' : 'Liquidar / Ofertar'}</span>
+                                                    </button>
+                                                    {settings?.plugin_crm_enabled !== false && (() => {
+                                                        try { return sessionStorage.getItem('ara_crm_tier') === 'ai'; } catch { return false; }
+                                                    })() && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                try {
+                                                                    localStorage.setItem('ara_wa_campaign_draft', JSON.stringify({
+                                                                        productId: item.id,
+                                                                        productTitle: item.title,
+                                                                        category: item.category,
+                                                                        salePrice: item.salePrice > 0 ? item.salePrice : item.price,
+                                                                    }));
+                                                                } catch {}
+                                                                window.dispatchEvent(new CustomEvent('ara:open-wa-campaign'));
+                                                            }}
+                                                            title="Lanzar campaña WhatsApp para liquidar"
+                                                            className="p-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/40"
+                                                        >
+                                                            <MessageCircle size={14} />
+                                                        </button>
+                                                    )}
+                                                </div>
                                             </td>
                                         </tr>
                                     );

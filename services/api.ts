@@ -48,6 +48,7 @@ const fetchApi = async (action: string, method: 'GET' | 'POST' = 'GET', data?: a
         const options: RequestInit = {
             method,
             headers,
+            cache: 'no-store',
             body: data ? (data instanceof FormData ? data : JSON.stringify(data)) : undefined,
             signal: controller.signal
         };
@@ -96,6 +97,14 @@ const fetchApi = async (action: string, method: 'GET' | 'POST' = 'GET', data?: a
         }
 
         if (!response.ok) {
+            if (response.status === 402 || json?.error === 'STORE_SUSPENDED') {
+                window.dispatchEvent(new CustomEvent('lyberate:suspended', {
+                    detail: {
+                        reason: json?.reason || 'Esta tienda se encuentra temporalmente suspendida.',
+                        contact: json?.contact || ''
+                    }
+                }));
+            }
             if (response.status === 401 && action !== 'login') {
                 window.dispatchEvent(new Event('lyberate:unauthorized'));
             }
@@ -124,8 +133,8 @@ export const api = {
     getAllData: () => fetchApi('get_all'),
     getSettings: () => fetchApi('get_settings'),
 
-    getProducts: (page = 1, limit = 100, search = '', category = '') =>
-        fetchApi(`get_products&page=${page}&limit=${limit}&search=${encodeURIComponent(search)}&category=${encodeURIComponent(category)}`),
+    getProducts: (page = 1, limit = 100, search = '', category = '', fresh = false) =>
+        fetchApi(`get_products&page=${page}&limit=${limit}&search=${encodeURIComponent(search)}&category=${encodeURIComponent(category)}${fresh ? `&_=${Date.now()}` : ''}`),
 
     getProduct: (id: string) =>
         fetchApi(`get_product&id=${encodeURIComponent(id)}`),
@@ -144,8 +153,8 @@ export const api = {
         return fetchApi(qs);
     },
 
-    getCustomers: (page = 1, limit = 50, search = '') =>
-        fetchApi(`get_customers&page=${page}&limit=${limit}&search=${encodeURIComponent(search)}`),
+    getCustomers: (page = 1, limit = 50, search = '', fresh = false) =>
+        fetchApi(`get_customers&page=${page}&limit=${limit}&search=${encodeURIComponent(search)}${fresh ? `&_=${Date.now()}` : ''}`),
 
     saveProduct: (p: Product, userId?: string, userName?: string) =>
         fetchApi('save_product', 'POST', { ...p, userId, userName }),
@@ -199,6 +208,24 @@ export const api = {
         return fetchApi(`get_stagnant_stock&${params.toString()}`);
     },
 
+    getAdvancedStats: (filters: {
+        range?: 'today' | '7d' | '30d' | '90d' | 'year' | 'all' | 'custom';
+        startDate?: string;
+        endDate?: string;
+        seller?: string;
+        channel?: 'all' | 'pos' | 'delivery' | 'pickup';
+        branchId?: number;
+    } = {}) => {
+        const params = new URLSearchParams();
+        if (filters.range) params.append('range', filters.range);
+        if (filters.startDate) params.append('startDate', filters.startDate);
+        if (filters.endDate) params.append('endDate', filters.endDate);
+        if (filters.seller && filters.seller !== 'all') params.append('seller', filters.seller);
+        if (filters.channel && filters.channel !== 'all') params.append('channel', filters.channel);
+        if (filters.branchId !== undefined) params.append('branch_id', String(filters.branchId));
+        return fetchApi(`get_advanced_stats&${params.toString()}`);
+    },
+
     updateProductOffer: (id: string, salePrice: number) =>
         fetchApi('update_product_offer', 'POST', { id, salePrice }),
 
@@ -247,7 +274,7 @@ export const api = {
     },
 
     // --- NUEVO: IMPORTACIÓN MASIVA ---
-    importBatch: (type: 'products' | 'orders' | 'customers' | 'categories', items: any[]) =>
+    importBatch: (type: 'products' | 'orders' | 'customers' | 'categories' | 'credit_accounts' | 'credit_installments' | 'credit_ledger', items: any[]) =>
         fetchApi('batch_write', 'POST', { type, items }),
 
     // --- LOGS V2 (SQL) ---
@@ -258,4 +285,101 @@ export const api = {
         fetchApi('log_activity', 'POST', { userId, userName, userRole, action, details }),
 
     clearLogs: () => fetchApi('clear_logs', 'POST'),
+
+    // --- MÓDULO CRM WHATSAPP + AGENTE IA ---
+    crmGetState: async () => {
+        const res = await fetchApi('crm_get_state');
+        if (res?.settings?.crm_tier) {
+            try { sessionStorage.setItem('ara_crm_tier', res.settings.crm_tier); } catch {}
+        }
+        return res;
+    },
+    crmGetQr: () => fetchApi('crm_get_qr'),
+    crmRestartInstance: () => fetchApi('crm_restart_instance', 'POST', {}),
+    crmLogoutInstance: () => fetchApi('crm_logout_instance', 'POST', {}),
+    crmGetConversations: (filter = 'all', search = '', limit = 50) =>
+        fetchApi(`crm_get_conversations&filter=${encodeURIComponent(filter)}&search=${encodeURIComponent(search)}&limit=${limit}`),
+    crmGetMessages: (conversationId: string, since = 0) =>
+        fetchApi(`crm_get_messages&conversation_id=${encodeURIComponent(conversationId)}&since=${since}`),
+    crmOpenOrCreateChat: (phone: string, name = '') =>
+        fetchApi('crm_open_or_create_chat', 'POST', { phone, name }),
+    crmSendMessage: (payload: { conversation_id: string; text?: string; image_base64?: string; related_order_id?: string }) =>
+        fetchApi('crm_send_message', 'POST', payload),
+    crmSendOrderBudget: (orderId: string, imageBase64?: string, caption?: string) =>
+        fetchApi('crm_send_order_budget', 'POST', { order_id: orderId, image_base64: imageBase64 || '', caption: caption || '' }),
+    crmUpdateConversation: (payload: { conversation_id: string; status?: string; resume_bot?: boolean; silence_minutes?: number; use_default_silence?: boolean; crm_profile_json?: string; clear_draft?: boolean }) =>
+        fetchApi('crm_update_conversation', 'POST', payload),
+    crmReviewCapture: (payload: { capture_id: string; decision: 'approved_by_human' | 'rejected_by_human'; order_id?: string; credit_id?: string; conversation_id?: string }) =>
+        fetchApi('crm_review_capture', 'POST', payload),
+    crmSaveSettings: (payload: Record<string, any>) =>
+        fetchApi('crm_save_settings', 'POST', payload),
+    crmTestNotify: (payload: { template_key: string; target_phone?: string; notify_config?: Record<string, any> }) =>
+        fetchApi('crm_test_notify', 'POST', payload),
+    crmGetInsights: () => fetchApi('crm_get_insights'),
+    crmSaveWaitlist: (payload: { product_id: string; customer_phone: string; variant_id?: string }) =>
+        fetchApi('crm_save_waitlist', 'POST', payload),
+    crmDeleteWaitlist: (id: string) =>
+        fetchApi('crm_delete_waitlist', 'POST', { id }),
+    crmSandboxChat: (payload: {
+        message: string;
+        history?: Array<{ sender: string; content: string }>;
+        custom_instructions?: string;
+        notify_config?: {
+            advisor_alias?: string;
+            chat_tone?: string;
+            business_rubric?: string;
+            shipping_summary?: string;
+            payment_instructions?: string;
+        };
+    }) => fetchApi('crm_sandbox_chat', 'POST', payload),
+    crmPreviewCampaignSegment: (segment_type: string, segment_filter: Record<string, any> = {}) =>
+        fetchApi('crm_preview_campaign_segment', 'POST', { segment_type, segment_filter }),
+    crmGetCampaigns: () => fetchApi('crm_get_campaigns'),
+    crmCreateCampaign: (payload: {
+        name: string;
+        segment_type: string;
+        segment_filter?: Record<string, any>;
+        message_template: string;
+        media_url?: string;
+        coupon_code?: string;
+        start_now?: boolean;
+    }) => fetchApi('crm_create_campaign', 'POST', payload),
+    crmToggleCampaign: (campaign_id: string, status: 'running' | 'paused' | 'cancelled') =>
+        fetchApi('crm_toggle_campaign', 'POST', { campaign_id, status }),
+    crmDeleteCampaign: (campaign_id: string) =>
+        fetchApi('crm_delete_campaign', 'POST', { campaign_id }),
+
+    // --- PLUGIN CUENTAS POR COBRAR / FIADOS VE ---
+    creditsGetSummary: (filter = 'debtors', search = '', branchId?: number) => {
+        const bq = branchId !== undefined ? `&branch_id=${branchId}` : '';
+        return fetchApi(`credits_get_summary&filter=${encodeURIComponent(filter)}&search=${encodeURIComponent(search)}${bq}`);
+    },
+    creditsGetCustomerLedger: (phone: string) =>
+        fetchApi(`credits_get_customer_ledger&phone=${encodeURIComponent(phone)}`),
+    creditsCreateManual: (payload: Record<string, any>) =>
+        fetchApi('credits_create_manual', 'POST', payload),
+    creditsRecordPayment: (payload: Record<string, any>) =>
+        fetchApi('credits_record_payment', 'POST', payload),
+    creditsAddWallet: (payload: Record<string, any>) =>
+        fetchApi('credits_add_wallet', 'POST', payload),
+    creditsReverseEntry: (payload: { entry_id?: string; receipt_code?: string; reason: string }) =>
+        fetchApi('credits_reverse_entry', 'POST', payload),
+    creditsSaveProfile: (payload: Record<string, any>) =>
+        fetchApi('credits_save_profile', 'POST', payload),
+    creditsToggleAccountRemind: (credit_id: string, auto_remind: boolean) =>
+        fetchApi('credits_toggle_account_remind', 'POST', { credit_id, auto_remind }),
+    creditsGetCollections: (startDate: string, endDate: string, branchId?: number, method = 'all') => {
+        const bq = branchId !== undefined ? `&branch_id=${branchId}` : '';
+        return fetchApi(`credits_get_collections&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}&method=${encodeURIComponent(method)}${bq}`);
+    },
+    creditsGetPendingCaptures: () =>
+        fetchApi('credits_get_pending_captures'),
+    creditsSendReminder: (payload: { customer_phone: string; credit_id?: string; send_via_crm?: boolean }) =>
+        fetchApi('credits_send_reminder', 'POST', payload),
+    creditsGeneratePng: (type: 'statement' | 'receipt', target: string) =>
+        fetchApi('credits_generate_png', 'POST', { type, target }),
+    creditsGetReceipt: (receiptCode: string) =>
+        fetchApi(`credits_get_receipt&receipt_code=${encodeURIComponent(receiptCode)}`),
+    creditsSaveConfig: (payload: Record<string, any>) =>
+        fetchApi('credits_save_config', 'POST', payload),
 };

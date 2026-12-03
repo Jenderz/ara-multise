@@ -16,15 +16,25 @@ if (session_status() === PHP_SESSION_NONE) {
     @session_start();
 }
 
+$isCli = (php_sapi_name() === 'cli' && !isset($_SERVER['SIMULATE_WEB']));
+if ($isCli && !empty($argv)) {
+    foreach ($argv as $arg) {
+        if (strpos($arg, '--tenant=') === 0) {
+            $_SERVER['ARA_TENANT_DIR'] = substr($arg, 9);
+            break;
+        }
+    }
+}
+
+require_once __DIR__ . '/lib/tenant.php';
+
 $secretKey = 'ara_opt_2026'; // Clave de seguridad predeterminada
-$uploadsDir = __DIR__ . DIRECTORY_SEPARATOR . 'uploads';
+$uploadsDir = TENANT_UPLOADS_DIR;
 
 // Crear uploads si no existiera
 if (!is_dir($uploadsDir)) {
     @mkdir($uploadsDir, 0755, true);
 }
-
-$isCli = (php_sapi_name() === 'cli' && !isset($_SERVER['SIMULATE_WEB']));
 
 // -------------------------------------------------------------
 // AUTENTICACIÓN Y SEGURIDAD

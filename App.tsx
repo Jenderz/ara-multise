@@ -175,6 +175,19 @@ const UpdatePrompt = () => {
 // Componente Wrapper que decide qué renderizar basado en el estado de carga del Store
 const AppContent = () => {
     const { loading, settings } = useStore();
+    const [suspendedInfo, setSuspendedInfo] = useState<{ reason: string; contact?: string } | null>(null);
+
+    useEffect(() => {
+        const handleSuspended = (e: Event) => {
+            const detail = (e as CustomEvent<{ reason?: string; contact?: string }>).detail;
+            setSuspendedInfo({
+                reason: detail?.reason || 'Esta tienda se encuentra temporalmente suspendida.',
+                contact: detail?.contact || ''
+            });
+        };
+        window.addEventListener('lyberate:suspended', handleSuspended);
+        return () => window.removeEventListener('lyberate:suspended', handleSuspended);
+    }, []);
 
     // --- ACTUALIZACIÓN DINÁMICA DE METADATOS NATIVOS PWA ---
     useEffect(() => {
@@ -206,6 +219,40 @@ const AppContent = () => {
             });
         }
     }, [settings]);
+
+    if (suspendedInfo) {
+        const rawContact = (suspendedInfo.contact || '').trim();
+        const contactHref = rawContact
+            ? (/^https?:\/\//i.test(rawContact)
+                ? rawContact
+                : `https://wa.me/${rawContact.replace(/[^\d]/g, '')}`)
+            : '';
+        return (
+            <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-zinc-950 px-4 py-10 text-slate-900 dark:text-slate-100">
+                <div className="max-w-md w-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl shadow-xl p-8 text-center">
+                    <div className="w-16 h-16 mx-auto mb-5 rounded-2xl bg-amber-100 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+                        <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m0 3.75h.008v.008H12v-.008zM10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+                        </svg>
+                    </div>
+                    <h1 className="text-xl font-bold tracking-tight mb-2">Tienda Temporalmente Suspendida</h1>
+                    <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-6">
+                        {suspendedInfo.reason}
+                    </p>
+                    {contactHref && (
+                        <a
+                            href={contactHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center w-full py-3 px-5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-sm font-semibold hover:opacity-90 transition-opacity"
+                        >
+                            Contactar Soporte
+                        </a>
+                    )}
+                </div>
+            </div>
+        );
+    }
 
     if (loading) {
         return <GenericPreloader />;

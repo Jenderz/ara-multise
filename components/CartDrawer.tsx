@@ -15,6 +15,12 @@ export const CartDrawer = () => {
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [countdown, setCountdown] = useState(7);
     const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
+    const [autoSentOrder, setAutoSentOrder] = useState<{
+        orderId: string;
+        phone: string;
+        fallbackUrl: string;
+    } | null>(null);
+    const isAutoCheckout = Boolean(settings.crm_auto_checkout);
 
     // --- Coupon State ---
     const [couponCode, setCouponCode] = useState('');
@@ -58,6 +64,7 @@ export const CartDrawer = () => {
                 setStep('cart');
                 setCountdown(7);
                 setErrors({});
+                setAutoSentOrder(null);
                 // Reset Coupon
                 setCouponCode('');
                 setAppliedCoupon(null);
@@ -69,20 +76,23 @@ export const CartDrawer = () => {
     }, [isCartOpen]);
 
     useEffect(() => {
+        if (step !== 'processing' || autoSentOrder) return;
         let timer: any;
-        if (step === 'processing' && countdown > 0) {
+        if (countdown > 0) {
             timer = setInterval(() => setCountdown(prev => prev - 1), 1000);
-        } else if (step === 'processing' && countdown === 0) {
+        } else if (countdown === 0) {
             handleWhatsAppRedirect();
         }
         return () => clearInterval(timer);
-    }, [step, countdown]);
+    }, [step, countdown, autoSentOrder]);
 
     const validateDetails = () => {
         const newErrors: Record<string, string> = {};
         if ((customerInfo.name || '').length < 3) newErrors.name = "Nombre muy corto";
-        // Validación básica para longitud mínima incluyendo el prefijo
-        if (!/^\+?[0-9]{10,15}$/.test((customerInfo.phone || '').replace(/\s/g, ''))) newErrors.phone = "Teléfono inválido";
+        const cleanPhone = (customerInfo.phone || '').replace(/\s/g, '');
+        if (!/^\+?[0-9]{10,15}$/.test(cleanPhone) || cleanPhone.startsWith('+580')) {
+            newErrors.phone = "Teléfono inválido";
+        }
         if ((customerInfo.address || '').length < 5 && deliveryMethod === 'delivery') newErrors.address = "Dirección insuficiente";
 
         if (deliveryMethod === 'pickup' && !pickupBranchId && branches.length > 1) {
@@ -95,14 +105,17 @@ export const CartDrawer = () => {
 
     const handlePhoneChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         let val = e.target.value;
-        // Asegurar que siempre empiece con +
+        // Asegurar que siempre empiece con + y solo contenga dígitos luego
         if (!val.startsWith('+')) {
             val = '+' + val.replace(/\D/g, '');
+        } else {
+            val = '+' + val.slice(1).replace(/\D/g, '');
         }
-        // Permitir solo números y el símbolo +
-        if (/^\+?[0-9]*$/.test(val)) {
-            setCustomerInfo({ ...customerInfo, phone: val });
+        // Limpiar cero redundante después de +58 (ej. +580414... -> +58414...)
+        if (val.startsWith('+580') && val.length >= 5) {
+            val = '+58' + val.slice(4).replace(/^0+/, '');
         }
+        setCustomerInfo({ ...customerInfo, phone: val });
     };
 
     const handleToSummary = () => {
@@ -133,7 +146,7 @@ export const CartDrawer = () => {
         }
     };
 
-    const handleWhatsAppRedirect = () => {
+    const buildWhatsAppUrl = (orderId?: string) => {
         const orderItems = cart.map(i => `• ${i.quantity}x ${i.productTitle} [${i.variantSku}]`).join('%0A');
 
         // Formateo del mensaje con descuento
@@ -158,11 +171,17 @@ export const CartDrawer = () => {
             deliveryInfo = `%0A%0ADirección:%0A*${customerInfo.address}*`;
         }
 
-        const message = `Hola *${settings.storeName}*, soy *${customerInfo.name}*.%0A%0AQuiero confirmar mi pedido:%0A${deliveryInfo}%0A%0ADetalle:%0A${orderItems}%0A%0A${priceBreakdown}`;
+        const refLine = orderId ? ` (Pedido *#${orderId}*)` : '';
+        const message = `Hola *${settings.storeName}*, soy *${customerInfo.name}*.%0A%0AQuiero confirmar mi pedido${refLine}:%0A${deliveryInfo}%0A%0ADetalle:%0A${orderItems}%0A%0A${priceBreakdown}`;
+        const storePhone = String(settings.whatsappNumber || '').replace(/\D/g, '');
+        return `https://wa.me/${storePhone}?text=${message}`;
+    };
 
+    const handleWhatsAppRedirect = () => {
+        const waUrl = buildWhatsAppUrl();
         clearCart();
         setIsCartOpen(false);
-        window.location.href = `https://wa.me/${String(settings.whatsappNumber || '').replace(/\D/g, '')}?text=${message}`;
+        window.location.href = waUrl;
     };
 
     const handleConfirmOrder = async () => {
@@ -170,7 +189,7 @@ export const CartDrawer = () => {
         setIsSubmittingOrder(true);
         try {
             // Enviar método de entrega, total, descuento y código de cupón aplicados correctamente
-            await createOrder(
+            const orderRes: any = await createOrder(
                 customerInfo.name, 
                 customerInfo.phone, 
                 deliveryMethod === 'delivery' ? customerInfo.address : 'Retiro en Tienda', 
@@ -187,6 +206,23 @@ export const CartDrawer = () => {
                 undefined,
                 appliedCoupon?.code
             );
+
+            const autoSent = typeof orderRes?.crmAutoSent === 'boolean'
+                ? orderRes.crmAutoSent
+                : isAutoCheckout;
+
+            if (autoSent) {
+                const orderId = String(orderRes?.orderId || '');
+                const fallbackUrl = buildWhatsAppUrl(orderId);
+                setAutoSentOrder({
+                    orderId,
+                    phone: customerInfo.phone,
+                    fallbackUrl,
+                });
+                clearCart();
+            } else {
+                setAutoSentOrder(null);
+            }
             setStep('processing');
         } catch (error: any) {
             alert(error?.message || "No se pudo procesar la orden. Por favor verifica las existencias o intenta nuevamente.");
@@ -214,9 +250,9 @@ export const CartDrawer = () => {
                 {/* Header */}
                 <div className="px-6 pb-4 pt-[calc(env(safe-area-inset-top,0px)+1.25rem)] flex items-center justify-between border-b border-gray-200 dark:border-white/10 bg-white/90 dark:bg-zinc-900/90 backdrop-blur-xl z-20 sticky top-0 shrink-0">
                     <h2 className="text-xl font-bold text-ios-text dark:text-white">
-                        {step === 'cart' ? 'Tu Bolsa' : step === 'details' ? 'Tus Datos' : step === 'summary' ? 'Confirmar' : 'Pedido Generado'}
+                        {step === 'cart' ? 'Tu Bolsa' : step === 'details' ? 'Tus Datos' : step === 'summary' ? 'Confirmar' : (autoSentOrder ? 'Pedido Confirmado' : 'Pedido Generado')}
                     </h2>
-                    {step !== 'processing' && (
+                    {(step !== 'processing' || Boolean(autoSentOrder)) && (
                         <button 
                             type="button"
                             onClick={() => setIsCartOpen(false)} 
@@ -301,9 +337,13 @@ export const CartDrawer = () => {
 
                     {step === 'details' && (
                         <div className="space-y-6 animate-fade-in">
-                            <div className="bg-blue-50 dark:bg-blue-900/20 p-4 rounded-2xl flex items-start gap-3 border border-blue-100">
+                            <div className="bg-blue-50 dark:bg-blue-900/20 p-4 rounded-2xl flex items-start gap-3 border border-blue-100 dark:border-blue-800/30">
                                 <Lock className="text-ios-blue shrink-0 mt-0.5" size={18} />
-                                <p className="text-xs text-ios-blue dark:text-blue-200">Ingresa tus datos. Finalizarás la compra en WhatsApp.</p>
+                                <p className="text-xs text-ios-blue dark:text-blue-200">
+                                    {isAutoCheckout
+                                        ? 'Ingresa tu WhatsApp real. Recibirás tu presupuesto oficial y datos de pago directo en tu chat.'
+                                        : 'Ingresa tus datos. Finalizarás la compra en WhatsApp.'}
+                                </p>
                             </div>
 
                             {/* Selector de Método de Entrega */}
@@ -472,20 +512,53 @@ export const CartDrawer = () => {
                     )}
 
                     {step === 'processing' && (
-                        <div className="h-full flex flex-col items-center justify-center text-center animate-fade-in">
-                            <div className="relative w-24 h-24 mb-6">
-                                <svg className="animate-spin w-full h-full text-green-500" viewBox="0 0 50 50">
-                                    <circle cx="25" cy="25" r="20" fill="none" stroke="currentColor" strokeWidth="4" className="opacity-10"></circle>
-                                    <circle cx="25" cy="25" r="20" fill="none" stroke="currentColor" strokeWidth="4" strokeDasharray="80" strokeDashoffset="60"></circle>
-                                </svg>
-                                <span className="absolute inset-0 flex items-center justify-center font-bold text-2xl dark:text-white">{countdown}</span>
+                        autoSentOrder ? (
+                            <div className="h-full flex flex-col items-center justify-center text-center animate-fade-in px-2">
+                                <div className="w-20 h-20 rounded-full bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mb-5 shadow-inner">
+                                    <CheckCircle2 size={44} />
+                                </div>
+                                <h3 className="text-2xl font-bold mb-2 dark:text-white">
+                                    ¡Pedido {autoSentOrder.orderId ? `#${autoSentOrder.orderId.slice(0, 8)}` : ''} Recibido!
+                                </h3>
+                                <p className="text-sm text-gray-600 dark:text-gray-300 max-w-xs mx-auto leading-relaxed mb-4">
+                                    En pocos segundos te llegará tu <strong>presupuesto en imagen</strong> y los <strong>datos de pago</strong> a tu WhatsApp{' '}
+                                    <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">{autoSentOrder.phone}</span>.
+                                </p>
+                                <div className="bg-emerald-50 dark:bg-emerald-900/15 border border-emerald-200/70 dark:border-emerald-700/30 rounded-2xl p-3.5 text-xs text-emerald-900 dark:text-emerald-200 max-w-xs mb-7">
+                                    Cuando realices tu pago, solo responde ese mensaje enviando el capture para confirmar tu pedido.
+                                </div>
+                                <div className="flex flex-col gap-2.5 w-full max-w-xs">
+                                    <Button onClick={() => setIsCartOpen(false)} className="w-full py-3.5 font-bold">
+                                        Volver a la tienda
+                                    </Button>
+                                    {Boolean(settings.whatsappNumber) && (
+                                        <a
+                                            href={autoSentOrder.fallbackUrl}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-xl text-xs font-bold text-gray-500 hover:text-emerald-600 dark:text-gray-400 dark:hover:text-emerald-400 transition-colors"
+                                        >
+                                            <MessageCircle size={15} /> ¿No te llegó en 1 minuto? Escríbenos
+                                        </a>
+                                    )}
+                                </div>
                             </div>
-                            <h3 className="text-2xl font-bold mb-2 dark:text-white">¡Orden Lista!</h3>
-                            <p className="text-xs text-ios-subtext max-w-xs mx-auto mb-8">Abriendo WhatsApp para confirmar tu pedido automáticamente...</p>
-                            <Button onClick={handleWhatsAppRedirect} className="bg-green-500 hover:bg-green-600 text-white gap-2">
-                                <MessageCircle size={20} /> Enviar WhatsApp
-                            </Button>
-                        </div>
+                        ) : (
+                            <div className="h-full flex flex-col items-center justify-center text-center animate-fade-in">
+                                <div className="relative w-24 h-24 mb-6">
+                                    <svg className="animate-spin w-full h-full text-green-500" viewBox="0 0 50 50">
+                                        <circle cx="25" cy="25" r="20" fill="none" stroke="currentColor" strokeWidth="4" className="opacity-10"></circle>
+                                        <circle cx="25" cy="25" r="20" fill="none" stroke="currentColor" strokeWidth="4" strokeDasharray="80" strokeDashoffset="60"></circle>
+                                    </svg>
+                                    <span className="absolute inset-0 flex items-center justify-center font-bold text-2xl dark:text-white">{countdown}</span>
+                                </div>
+                                <h3 className="text-2xl font-bold mb-2 dark:text-white">¡Orden Lista!</h3>
+                                <p className="text-xs text-ios-subtext max-w-xs mx-auto mb-8">Abriendo WhatsApp para confirmar tu pedido automáticamente...</p>
+                                <Button onClick={handleWhatsAppRedirect} className="bg-green-500 hover:bg-green-600 text-white gap-2">
+                                    <MessageCircle size={20} /> Enviar WhatsApp
+                                </Button>
+                            </div>
+                        )
                     )}
 
                 </div>

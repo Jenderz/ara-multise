@@ -11,11 +11,16 @@ if (php_sapi_name() !== 'cli') {
     die("Este script solo puede ejecutarse desde la línea de comandos (CLI).\n");
 }
 
-if (file_exists(__DIR__ . '/config.php')) {
-    require_once __DIR__ . '/config.php';
-} else {
-    require_once __DIR__ . '/config.example.php';
+if (!empty($argv)) {
+    foreach (array_slice($argv, 1) as $arg) {
+        if (strpos($arg, '--tenant=') === 0) {
+            $_SERVER['ARA_TENANT_DIR'] = substr($arg, 9);
+            break;
+        }
+    }
 }
+
+require_once __DIR__ . '/tenant.php';
 
 $pdo = getDBConnection();
 $isDryRun = !in_array('--execute', $argv);

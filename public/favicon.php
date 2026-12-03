@@ -24,34 +24,23 @@
 error_reporting(0);
 ini_set('display_errors', 0);
 
+require_once __DIR__ . '/lib/tenant.php';
+
 $type = isset($_GET['type']) ? strtolower(trim($_GET['type'])) : 'favicon.ico';
 $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
 $cleanHost = preg_replace('/[^a-zA-Z0-9_\-\.]/', '_', $host);
 
-$CACHE_DIR = __DIR__ . '/cache/favicons/';
+$CACHE_DIR = TENANT_CACHE_DIR . '/favicons/';
 if (!is_dir($CACHE_DIR)) {
     @mkdir($CACHE_DIR, 0755, true);
     @file_put_contents($CACHE_DIR . '.htaccess', "Deny from all\n");
 }
 
-// 1. Obtener appIconUrl y logoUrl de la base de datos (Búsqueda universal de config.php)
+// 1. Obtener appIconUrl y logoUrl de la base de datos (cargada desde tenant.php)
 $appIconUrl = '';
 $logoUrl    = '';
 
-$configCandidates = [
-    __DIR__ . '/lib/config.php',
-    __DIR__ . '/public/lib/config.php',
-    dirname(__DIR__) . '/lib/config.php',
-    dirname(__DIR__) . '/public/lib/config.php'
-];
-foreach ($configCandidates as $candidate) {
-    if (file_exists($candidate)) {
-        require_once $candidate;
-        break;
-    }
-}
-
-if (function_exists('getDBConnection')) {
+if (function_exists('getDBConnection') && (!defined('ARA_TENANT_CONFIG_FOUND') || ARA_TENANT_CONFIG_FOUND)) {
     try {
         $pdo = getDBConnection();
         $stmt = $pdo->query("SELECT `setting_key`, `setting_value` FROM `settings` WHERE `setting_key` IN ('appIconUrl', 'logoUrl')");
@@ -103,8 +92,12 @@ if (!empty($targetIcon)) {
     $relPath = ltrim($rawPath ?? '', '/');
     $fileName = basename($relPath);
 
-    // Lista de posibles rutas físicas en disco
+    // Lista de posibles rutas físicas en disco (prioridad al directorio del tenant)
+    $relUploadsPath = preg_replace('#^uploads/#', '', $relPath);
     $possibleDiskPaths = [
+        TENANT_ROOT . '/' . $relPath,
+        TENANT_UPLOADS_DIR . '/' . $fileName,
+        TENANT_UPLOADS_DIR . '/' . $relUploadsPath,
         __DIR__ . '/' . $relPath,
         __DIR__ . '/uploads/' . $fileName,
         __DIR__ . '/public/uploads/' . $fileName,
@@ -153,6 +146,7 @@ if (!empty($targetIcon)) {
 // 3. Fallback a icon.png si no se encontró el icono personalizado
 if (!$localFileToServe || !file_exists($localFileToServe)) {
     $fallbackIcons = [
+        TENANT_ICON_PATH,
         __DIR__ . '/icon.png',
         __DIR__ . '/public/icon.png',
         dirname(__DIR__) . '/icon.png',

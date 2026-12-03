@@ -4,10 +4,11 @@ import { DEFAULT_IMAGE } from '../../config';
 import {
     DollarSign, Clock, AlertTriangle, Landmark, TrendingUp, TrendingDown,
     ShoppingBag, Store, ArrowUpRight, CheckCircle2, ChevronRight, Zap,
-    Package, Sparkles, Filter, RefreshCw, Layers, ShieldCheck, ArrowRight,
+    Package, Filter, RefreshCw, Layers, ShieldCheck, ArrowRight,
     Smartphone, Globe, BarChart3, HelpCircle, User, CreditCard, ExternalLink,
-    Monitor
+    Monitor, BookOpen
 } from 'lucide-react';
+import { isCreditsPluginEnabled, hasCreditPerm, fmtUsd } from '../../plugins/credits';
 import { useNotification } from '../../context/NotificationContext';
 import {
     ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, BarChart, Bar, Cell
@@ -36,6 +37,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
         currentUser,
         currentBranch,
         settings,
+        creditsSummary,
         refreshStoreData
     } = useStore();
 
@@ -343,7 +345,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
                             <span className="text-xs font-black uppercase tracking-wider px-3 py-1 rounded-full flex items-center gap-1.5 shadow-sm"
                                 style={{ backgroundColor: `${primaryColor}15`, color: primaryColor }}
                             >
-                                <Sparkles size={12} className="animate-pulse" />
+                                <Store size={12} />
                                 {settings?.storeName || 'ARA Store'}
                             </span>
 
@@ -587,6 +589,36 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
                 </div>
             </div>
 
+            {isCreditsPluginEnabled(settings) && hasCreditPerm(currentUser, 'credits_view') && creditsSummary && (
+                <div
+                    onClick={() => setActiveTab?.('credits')}
+                    className="bg-white dark:bg-zinc-900 border border-gray-100 dark:border-white/5 rounded-[2rem] p-5 sm:px-6 shadow-sm hover:shadow-md flex flex-wrap items-center justify-between gap-3 cursor-pointer transition-all"
+                >
+                    <div className="flex items-center gap-3.5">
+                        <div className="w-11 h-11 rounded-2xl bg-ios-blue/10 text-ios-blue flex items-center justify-center shrink-0">
+                            <BookOpen size={20} />
+                        </div>
+                        <div>
+                            <p className="text-xs font-bold uppercase tracking-wider text-gray-400">
+                                Cuentas por cobrar
+                            </p>
+                            <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 mt-0.5">
+                                <span className="text-lg font-black text-gray-900 dark:text-white tabular-nums">
+                                    {fmtUsd(creditsSummary.openDebtUsd)}
+                                </span>
+                                <span className="text-xs text-gray-500 dark:text-gray-400">
+                                    {creditsSummary.overdueCount > 0 ? `${creditsSummary.overdueCount} vencida(s)` : 'Al día'}
+                                    {creditsSummary.pendingCapturesCount > 0 ? ` · ${creditsSummary.pendingCapturesCount} comprobante(s) por revisar` : ''}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+                    <span className="text-xs font-bold text-ios-blue flex items-center gap-1">
+                        Ver cuentas <ArrowRight size={14} />
+                    </span>
+                </div>
+            )}
+
             {/* =========================================================================
                 3. GRÁFICA INTERACTIVA DE VENTAS Y VOLUMEN (Recharts)
                ========================================================================= */}
@@ -829,7 +861,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
                                         : 'text-gray-400'
                                 }`}
                             >
-                                <Sparkles size={12} /> Top
+                                <TrendingUp size={12} /> Top
                             </button>
                         </div>
                     </div>

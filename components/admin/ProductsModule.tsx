@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNotification } from '../../context/NotificationContext';
 import { useStore } from '../../context/StoreContext';
 import { Button, Input, Card, Badge, LazyImage } from '../UIComponents';
@@ -29,10 +29,15 @@ export const ProductsModule = ({ categories, addProduct, updateProduct, deletePr
     // Data States
     const [serverProducts, setServerProducts] = useState<Product[]>([]);
     const [loading, setLoading] = useState(false);
+    const [deletingId, setDeletingId] = useState<string | null>(null);
     const [totalItems, setTotalItems] = useState(0);
     const [currentPage, setCurrentPage] = useState(1);
     const [searchTerm, setSearchTerm] = useState('');
+    const [debouncedSearch, setDebouncedSearch] = useState('');
     const [categoryFilter, setCategoryFilter] = useState('all');
+
+    // Control de concurrencia para evitar respuestas obsoletas (race conditions)
+    const requestIdRef = useRef(0);
 
     // Modal States
     const [isModalOpen, setIsModalOpen] = useState(false);
@@ -48,22 +53,91 @@ export const ProductsModule = ({ categories, addProduct, updateProduct, deletePr
 
     const isMultiBranch = settings.planTier !== 'single';
 
+    // Debounce de búsqueda para evitar ráfagas de peticiones por tecla
+    const prevSearchRef = useRef(searchTerm);
     useEffect(() => {
-        loadProducts();
-    }, [currentPage, categoryFilter, currentBranch, searchTerm]);
+        const timer = setTimeout(() => {
+            if (prevSearchRef.current !== searchTerm) {
+                prevSearchRef.current = searchTerm;
+                setCurrentPage(1);
+                setDebouncedSearch(searchTerm);
+            }
+        }, 260);
+        return () => clearTimeout(timer);
+    }, [searchTerm]);
 
-    const loadProducts = async () => {
-        setLoading(true);
+    const loadProducts = useCallback(async (opts?: { fresh?: boolean; silent?: boolean; page?: number; search?: string }) => {
+        const reqId = ++requestIdRef.current;
+        const pageToLoad = opts?.page ?? currentPage;
+        const searchToUse = opts?.search ?? debouncedSearch;
+        if (!opts?.silent) setLoading(true);
         try {
-            const response = await api.getProducts(currentPage, ITEMS_PER_PAGE, searchTerm, categoryFilter === 'all' ? '' : categoryFilter);
+            const response = await api.getProducts(
+                pageToLoad,
+                ITEMS_PER_PAGE,
+                searchToUse,
+                categoryFilter === 'all' ? '' : categoryFilter,
+                Boolean(opts?.fresh)
+            );
+            // Descartar respuesta si ya se lanzó una consulta más reciente
+            if (reqId !== requestIdRef.current) return;
             if (response && response.data) {
                 setServerProducts(response.data);
                 setTotalItems(response.pagination.total);
             }
         } catch (error) {
-            console.error("Error loading products:", error);
+            if (reqId === requestIdRef.current) {
+                console.error("Error loading products:", error);
+            }
         } finally {
-            setLoading(false);
+            if (reqId === requestIdRef.current && !opts?.silent) {
+                setLoading(false);
+            }
+        }
+    }, [currentPage, categoryFilter, debouncedSearch]);
+
+    useEffect(() => {
+        loadProducts();
+    }, [loadProducts, currentBranch?.id]);
+
+    const handleDeleteProduct = async (p: Product) => {
+        if (deletingId) return;
+        if (!window.confirm(`¿Eliminar "${p.title}" permanentemente del inventario?`)) return;
+
+        setDeletingId(p.id);
+        const previousProducts = serverProducts;
+        const previousTotal = totalItems;
+        const remainingCount = previousProducts.filter(item => item.id !== p.id).length;
+
+        // Eliminación optimista inmediata en tabla local
+        setServerProducts(prev => prev.filter(item => item.id !== p.id));
+        setTotalItems(prev => Math.max(0, prev - 1));
+
+        try {
+            // Esperar confirmación real del servidor antes de recargar el listado
+            await deleteProduct(p.id);
+            addNotification({
+                title: 'Producto eliminado',
+                body: `"${p.title}" se eliminó correctamente.`,
+                type: 'success'
+            });
+
+            if (remainingCount === 0 && currentPage > 1) {
+                setCurrentPage(prev => Math.max(1, prev - 1));
+            } else {
+                await loadProducts({ fresh: true, silent: true });
+            }
+        } catch (e: any) {
+            // Revertir lista local si el servidor rechazó la eliminación
+            setServerProducts(previousProducts);
+            setTotalItems(previousTotal);
+            addNotification({
+                title: 'No se pudo eliminar',
+                body: e?.message || 'Ocurrió un error al eliminar el producto.',
+                type: 'warning'
+            });
+        } finally {
+            setDeletingId(null);
         }
     };
 
@@ -101,7 +175,7 @@ export const ProductsModule = ({ categories, addProduct, updateProduct, deletePr
                 addNotification({ title: 'Creado', body: 'Nuevo producto añadido.', type: 'success' });
             }
             setIsModalOpen(false);
-            loadProducts();
+            await loadProducts({ fresh: true });
         } catch (e: any) {
             const msg = e?.message || 'Falló el guardado.';
             addNotification({ title: 'Error', body: msg, type: 'warning' });
@@ -178,7 +252,7 @@ export const ProductsModule = ({ categories, addProduct, updateProduct, deletePr
     const handleImportSuccess = async () => {
         setIsImportModalOpen(false);
         await refreshStoreData();
-        loadProducts();
+        await loadProducts({ fresh: true });
     };
 
     return (
@@ -187,7 +261,7 @@ export const ProductsModule = ({ categories, addProduct, updateProduct, deletePr
                 <div className="flex flex-col sm:flex-row flex-1 w-full gap-2 items-center">
                     <div className="relative flex-1 w-full">
                         <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
-                        <input type="text" placeholder="Buscar..." className="w-full pl-12 pr-4 py-3 bg-gray-50 dark:bg-white/5 rounded-2xl outline-none dark:text-white" value={searchTerm} onChange={e => { setSearchTerm(e.target.value); setCurrentPage(1); }} />
+                        <input type="text" placeholder="Buscar por nombre, código o SKU..." className="w-full pl-12 pr-4 py-3 bg-gray-50 dark:bg-white/5 rounded-2xl outline-none dark:text-white" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} />
                     </div>
                     <select value={categoryFilter} onChange={(e) => { setCategoryFilter(e.target.value); setCurrentPage(1); }} className="w-full sm:w-auto pl-4 pr-8 py-3 bg-gray-50 dark:bg-white/5 rounded-2xl border-transparent outline-none text-xs font-bold dark:text-gray-300">
                         <option value="all">Todas</option>
@@ -275,7 +349,14 @@ export const ProductsModule = ({ categories, addProduct, updateProduct, deletePr
                                                         <button onClick={() => setAdjustingProduct(p)} className="p-2 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 rounded-lg" title="Ajuste Rápido de Stock"><SlidersHorizontal size={18} /></button>
                                                         <button onClick={() => setBarcodeProduct(p)} className="p-2 text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded-lg" title="Imprimir Etiqueta"><Tag size={18} /></button>
                                                         <button onClick={() => handleStartEdit(p)} className="p-2 text-ios-blue hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg"><Edit2 size={18} /></button>
-                                                        <button onClick={() => { if (window.confirm('¿Eliminar?')) { deleteProduct(p.id); loadProducts(); } }} className="p-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg"><Trash2 size={18} /></button>
+                                                        <button
+                                                            onClick={() => handleDeleteProduct(p)}
+                                                            disabled={deletingId === p.id}
+                                                            className="p-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg disabled:opacity-50 disabled:cursor-wait"
+                                                            title="Eliminar Producto"
+                                                        >
+                                                            {deletingId === p.id ? <Loader2 size={18} className="animate-spin" /> : <Trash2 size={18} />}
+                                                        </button>
                                                     </>
                                                 )}
                                             </div>
@@ -347,7 +428,14 @@ export const ProductsModule = ({ categories, addProduct, updateProduct, deletePr
                                             <button onClick={() => setAdjustingProduct(p)} className="p-2 text-emerald-600 bg-emerald-50 dark:bg-emerald-900/10 rounded-xl" title="Ajuste Rápido de Stock"><SlidersHorizontal size={16} /></button>
                                             <button onClick={() => setBarcodeProduct(p)} className="p-2 text-indigo-500 bg-indigo-50 dark:bg-indigo-900/10 rounded-xl" title="Imprimir Etiqueta"><Tag size={16} /></button>
                                             <button onClick={() => handleStartEdit(p)} className="p-2 text-ios-blue bg-blue-50 dark:bg-blue-900/10 rounded-xl"><Edit2 size={16} /></button>
-                                            <button onClick={() => { if (window.confirm('¿Eliminar?')) { deleteProduct(p.id); loadProducts(); } }} className="p-2 text-red-500 bg-red-50 dark:bg-red-900/10 rounded-xl"><Trash2 size={16} /></button>
+                                            <button
+                                                onClick={() => handleDeleteProduct(p)}
+                                                disabled={deletingId === p.id}
+                                                className="p-2 text-red-500 bg-red-50 dark:bg-red-900/10 rounded-xl disabled:opacity-50 disabled:cursor-wait"
+                                                title="Eliminar Producto"
+                                            >
+                                                {deletingId === p.id ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}
+                                            </button>
                                         </>
                                     )}
                                 </div>
@@ -384,7 +472,7 @@ export const ProductsModule = ({ categories, addProduct, updateProduct, deletePr
                 isMultiBranch ? (
                     <StockBreakdownModal
                         isOpen={!!transferProduct}
-                        onClose={() => { setTransferProduct(null); loadProducts(); }}
+                        onClose={() => { setTransferProduct(null); loadProducts({ fresh: true, silent: true }); }}
                         product={transferProduct}
                         onTransfer={() => { }}
                     />
@@ -407,7 +495,7 @@ export const ProductsModule = ({ categories, addProduct, updateProduct, deletePr
                     isOpen={!!adjustingProduct}
                     product={adjustingProduct}
                     onClose={() => setAdjustingProduct(null)}
-                    onSuccess={loadProducts}
+                    onSuccess={() => loadProducts({ fresh: true, silent: true })}
                 />
             )}
 

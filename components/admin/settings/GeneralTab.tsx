@@ -1,7 +1,7 @@
 
 import React, { useState } from 'react';
 import { Card, Input, ImageUploader } from '../../UIComponents';
-import { LayoutTemplate, Smartphone, MapPin, Mail, Instagram, Facebook, Twitter, Globe, X, MessageCircle, Clock, Megaphone, Tag, Sparkles, Copy, Check, ExternalLink, Layers, Timer } from 'lucide-react';
+import { LayoutTemplate, Smartphone, MapPin, Mail, Instagram, Facebook, Twitter, Globe, X, MessageCircle, Clock, Megaphone, Tag, Copy, Check, ExternalLink, Layers, Timer } from 'lucide-react';
 import { StoreSettings } from '../../../types';
 
 interface GeneralTabProps {
@@ -161,7 +161,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({ settings, onUpdate }) =>
                         <div className="space-y-2">
                             <div className="flex items-center justify-between px-1">
                                 <label className="text-xs font-semibold text-ios-subtext uppercase flex items-center gap-1.5">
-                                    <Sparkles size={13} className="text-amber-500" />
+                                    <LayoutTemplate size={13} className="text-amber-500" />
                                     Vista Previa en Tiempo Real
                                 </label>
                                 <span className="text-[11px] text-gray-400">
@@ -183,7 +183,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({ settings, onUpdate }) =>
                                         <span className="absolute right-3 top-3 opacity-60 text-xs">✕</span>
 
                                         <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-[10px] font-bold tracking-wide uppercase backdrop-blur-sm">
-                                            <Sparkles size={10} /> OFERTA ESPECIAL
+                                            <Tag size={10} /> OFERTA ESPECIAL
                                         </div>
 
                                         <h4 className="font-black text-base leading-tight">

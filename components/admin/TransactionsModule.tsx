@@ -440,6 +440,11 @@ export const TransactionsModule = () => {
                                                         {isCancelled && <span className="px-2 py-0.5 rounded-md bg-red-100 text-red-600 text-[9px] font-black uppercase flex items-center gap-1"><XCircle size={10} /> Anulado</span>}
                                                         {isPending && <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-600 text-[9px] font-black uppercase flex items-center gap-1"><Clock size={10} /> Pendiente</span>}
                                                         {order.status === 'completed' && <span className="px-2 py-0.5 rounded-md bg-green-100 text-green-600 text-[9px] font-black uppercase flex items-center gap-1"><CheckCircle2 size={10} /> Exitoso</span>}
+                                                        {order.paymentStatus && order.paymentStatus !== 'paid' && (
+                                                            <span className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase ${order.paymentStatus === 'credit_paid' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                                                                {order.paymentStatus === 'credit_paid' ? 'Fiado Saldado' : `Fiado $${Number(order.creditAmountUsd || 0).toFixed(2)}`}
+                                                            </span>
+                                                        )}
                                                     </div>
                                                     <span className="font-mono text-[10px] font-bold text-gray-400 shrink-0">
                                                         {new Date(order.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -508,6 +513,11 @@ export const TransactionsModule = () => {
                                                         {isCancelled && <span className="px-2 py-0.5 rounded-md bg-red-100 text-red-600 text-[8px] sm:text-[9px] font-black uppercase flex items-center gap-1"><XCircle size={10} /> Anulado</span>}
                                                         {isPending && <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-600 text-[8px] sm:text-[9px] font-black uppercase flex items-center gap-1"><Clock size={10} /> Pendiente</span>}
                                                         {order.status === 'completed' && <span className="px-2 py-0.5 rounded-md bg-green-100 text-green-600 text-[8px] sm:text-[9px] font-black uppercase flex items-center gap-1"><CheckCircle2 size={10} /> Exitoso</span>}
+                                                        {order.paymentStatus && order.paymentStatus !== 'paid' && (
+                                                            <span className={`px-2 py-0.5 rounded-md text-[8px] sm:text-[9px] font-black uppercase ${order.paymentStatus === 'credit_paid' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                                                                {order.paymentStatus === 'credit_paid' ? 'Fiado Saldado' : `Fiado $${Number(order.creditAmountUsd || 0).toFixed(2)}`}
+                                                            </span>
+                                                        )}
 
                                                         <span className={`px-2 py-0.5 rounded-md text-[8px] sm:text-[9px] font-black uppercase flex items-center gap-1 ${order.sellerId === 'web-client' ? 'bg-purple-100 text-purple-600' : 'bg-blue-100 text-blue-600'}`}>
                                                             <UserCircle size={10} /> Caja: {sellerDisplay}

@@ -11,10 +11,10 @@ interface InventoryHubProps {
     categories: Category[];
     addProduct: (p: Product) => Promise<any>;
     updateProduct: (p: Product) => Promise<any>;
-    deleteProduct: (id: string) => void;
-    addCategory: (c: Category) => void;
-    updateCategory: (c: Category) => void;
-    deleteCategory: (id: string) => void;
+    deleteProduct: (id: string) => Promise<void>;
+    addCategory: (c: Category) => Promise<void>;
+    updateCategory: (c: Category) => Promise<void>;
+    deleteCategory: (id: string) => Promise<void>;
 }
 
 export const InventoryHub: React.FC<InventoryHubProps> = (props) => {

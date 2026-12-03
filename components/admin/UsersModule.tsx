@@ -5,6 +5,7 @@ import { UserAccount, ActivityLog, Branch, SalesAdvisor } from '../../types';
 import { useStore } from '../../context/StoreContext';
 import { useNotification } from '../../context/NotificationContext';
 import { generateId } from './Shared';
+import { isCreditsPluginEnabled } from '../../plugins/credits';
 import { 
     Users, Plus, Trash2, Edit2, ShieldCheck, Check, History, Clock, 
     Search, Filter, ChevronLeft, ChevronRight, X, LogIn, ShoppingBag, 
@@ -24,12 +25,21 @@ const AVAILABLE_MODULES = [
     { id: 'products_view', label: 'Ver Inventario (Sólo Lectura)' }, // NUEVO: Granular
     { id: 'products_manage', label: 'Gestionar Inventario (Crear/Editar/Costos)' }, // NUEVO: Granular
     { id: 'customers', label: 'Base de Clientes' },
-    { id: 'statistics', label: 'Estadísticas Completas' }
+    { id: 'statistics', label: 'Estadísticas Completas' },
+    { id: 'credits_view', label: 'Créditos: Ver Libreta y Saldos' },
+    { id: 'credits_issue', label: 'Créditos: Anotar Ventas Fiadas' },
+    { id: 'credits_collect', label: 'Créditos: Registrar Abonos / Cobrar' },
+    { id: 'credits_manage', label: 'Créditos: Reversos, Límites y Config.' }
 ];
 
 export const UsersModule = () => {
     const { settings, updateSettings, addUser, updateUser, deleteUser, currentUser, logs, clearLogs, userRole, refreshStoreData, branches } = useStore();
     const { addNotification } = useNotification();
+    const creditsEnabled = isCreditsPluginEnabled(settings);
+    const visibleModules = useMemo(
+        () => creditsEnabled ? AVAILABLE_MODULES : AVAILABLE_MODULES.filter(m => !m.id.startsWith('credits_')),
+        [creditsEnabled]
+    );
     
     // --- MODO DE VISTA: USUARIOS/CAJERAS (SISTEMA) [PRINCIPAL] | ASESORES (PISO) | LOGS ---
     const [viewMode, setViewMode] = useState<'advisors' | 'users' | 'logs'>('users');
@@ -713,7 +723,7 @@ export const UsersModule = () => {
                                         </div>
 
                                         <div className="grid grid-cols-1 gap-2 bg-gray-50 dark:bg-white/5 p-3 rounded-xl border border-gray-100 dark:border-white/5">
-                                            {AVAILABLE_MODULES.map(mod => (
+                                            {visibleModules.map(mod => (
                                                 <button 
                                                     key={mod.id}
                                                     onClick={() => togglePermission(mod.id)}

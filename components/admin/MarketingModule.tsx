@@ -1,13 +1,14 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Card, Input, Button } from '../UIComponents';
 import { 
-    Tag, Trash2, Percent, DollarSign, Copy, Check, Search, Sparkles, 
+    Tag, Trash2, Percent, DollarSign, Copy, Check, Search, 
     Bell, Send, Users, Smartphone, Zap, ExternalLink, RefreshCw, ShoppingCart, Clock,
-    Settings2, RotateCcw, Save, MessageSquareText
+    Settings2, RotateCcw, Save, MessageSquareText, MessageCircle
 } from 'lucide-react';
 import { Coupon } from '../../types';
 import { useNotification } from '../../context/NotificationContext';
 import { api } from '../../services/api';
+import { WhatsAppCampaignsTab } from './marketing/WhatsAppCampaignsTab';
 
 // Plantillas por defecto del sistema
 const DEFAULT_AUTO_TEMPLATES = {
@@ -33,11 +34,31 @@ const DEFAULT_AUTO_TEMPLATES = {
     }
 };
 
-export const MarketingModule = ({ coupons, addCoupon, toggleCoupon, deleteCoupon, settings, updateSettings }: any) => {
+export const MarketingModule = ({ coupons, addCoupon, toggleCoupon, deleteCoupon, settings, updateSettings, crmTier = 'off' }: any) => {
     const { addNotification, permission, requestPermission, subscribeToPush } = useNotification();
+    const isCrmModuleActive = settings?.plugin_crm_enabled !== false && crmTier !== 'off';
     
-    // Pestaña activa: 'coupons' | 'push' | 'templates'
-    const [activeTab, setActiveTab] = useState<'coupons' | 'push' | 'templates'>('coupons');
+    // Pestaña activa: 'coupons' | 'push' | 'templates' | 'whatsapp'
+    const [activeTab, setActiveTab] = useState<'coupons' | 'push' | 'templates' | 'whatsapp'>(() => {
+        try {
+            if (isCrmModuleActive && localStorage.getItem('ara_wa_campaign_draft')) return 'whatsapp';
+        } catch {}
+        return 'coupons';
+    });
+
+    useEffect(() => {
+        if (!isCrmModuleActive && activeTab === 'whatsapp') {
+            setActiveTab('coupons');
+        }
+    }, [isCrmModuleActive, activeTab]);
+
+    useEffect(() => {
+        const handler = () => {
+            if (isCrmModuleActive) setActiveTab('whatsapp');
+        };
+        window.addEventListener('ara:open-wa-campaign', handler);
+        return () => window.removeEventListener('ara:open-wa-campaign', handler);
+    }, [isCrmModuleActive]);
 
     // Nombre dinámico de la tienda configurado
     const storeTitle = settings?.storeName || 'Mi Tienda';
@@ -401,7 +422,7 @@ export const MarketingModule = ({ coupons, addCoupon, toggleCoupon, deleteCoupon
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                     <h2 className="text-xl sm:text-2xl font-black dark:text-white flex items-center gap-2">
-                        <Sparkles className="text-ios-blue" size={24} /> Marketing & Fidelización
+                        <Tag className="text-ios-blue" size={24} /> Marketing & Fidelización
                     </h2>
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                         Crea cupones, envía notificaciones Web Push y personaliza los mensajes automáticos de <strong className="text-ios-blue">{storeTitle}</strong>.
@@ -448,6 +469,19 @@ export const MarketingModule = ({ coupons, addCoupon, toggleCoupon, deleteCoupon
                         <Settings2 size={15} />
                         Mensajes Automáticos
                     </button>
+                    {isCrmModuleActive && (
+                        <button
+                            onClick={() => setActiveTab('whatsapp')}
+                            className={`shrink-0 whitespace-nowrap flex items-center gap-2 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
+                                activeTab === 'whatsapp'
+                                    ? 'bg-white dark:bg-zinc-800 text-emerald-600 shadow-sm'
+                                    : 'text-gray-500 hover:text-gray-900 dark:hover:text-white'
+                            }`}
+                        >
+                            <MessageCircle size={15} />
+                            Campañas WhatsApp
+                        </button>
+                    )}
                 </div>
             </div>
 
@@ -1256,6 +1290,9 @@ export const MarketingModule = ({ coupons, addCoupon, toggleCoupon, deleteCoupon
                         )}
                     </div>
                 </Card>
+            )}
+            {isCrmModuleActive && activeTab === 'whatsapp' && (
+                <WhatsAppCampaignsTab coupons={coupons || []} storeName={storeTitle} />
             )}
         </div>
     );

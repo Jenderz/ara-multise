@@ -1,7 +1,7 @@
 
 import React from 'react';
 import { Card, Input, ImageUploader, Button } from '../../UIComponents';
-import { Home, AlignLeft, AlignCenter, AlignRight, Star, Truck, ShieldCheck, Headphones, RefreshCw, Zap, Leaf, Award, Lock, Gift, Globe, TrendingUp, Sparkles, Clock, Trash2, Plus, GripVertical, Type, MousePointerClick, Droplets, Smartphone, Monitor } from 'lucide-react';
+import { Home, AlignLeft, AlignCenter, AlignRight, Star, Truck, ShieldCheck, Headphones, RefreshCw, Zap, Leaf, Award, Lock, Gift, Globe, TrendingUp, Clock, Trash2, Plus, GripVertical, Type, MousePointerClick, Droplets, Smartphone, Monitor } from 'lucide-react';
 import { StoreSettings, HeroSlide } from '../../../types';
 import { generateId } from '../Shared';
 
@@ -20,7 +20,6 @@ const IconPicker = ({ value, onChange }: { value: string, onChange: (val: string
         { id: 'gift', icon: <Gift size={16}/> },
         { id: 'globe', icon: <Globe size={16}/> },
         { id: 'trending', icon: <TrendingUp size={16}/> },
-        { id: 'sparkles', icon: <Sparkles size={16}/> },
         { id: 'clock', icon: <Clock size={16}/> },
     ];
 
@@ -315,7 +314,7 @@ export const HeroTab: React.FC<HeroTabProps> = ({ settings, onUpdate }) => {
                             <div className="space-y-1">
                                 <label className="text-[10px] font-bold text-gray-400 uppercase">Icono</label>
                                 <IconPicker 
-                                    value={(settings as any)[`homeFeature${i}Icon`] || 'sparkles'} 
+                                    value={(settings as any)[`homeFeature${i}Icon`] || 'star'} 
                                     onChange={(val) => onUpdate({[`homeFeature${i}Icon`]: val})} 
                                 />
                             </div>

@@ -17,18 +17,36 @@ export interface VersionRelease {
     features: VersionFeatureItem[];
 }
 
-export const CURRENT_SYSTEM_VERSION = '2.2';
+export const CURRENT_SYSTEM_VERSION = '2.3';
 
 export const LATEST_RELEASE: VersionRelease = {
     version: CURRENT_SYSTEM_VERSION,
     releaseDate: 'Noviembre 2026',
-    title: '¡Te damos la bienvenida a ARA v2.2!',
-    welcomeMessage: '¡Bienvenido! 👋 Te presentamos las principales mejoras y blindajes de la versión 2.2:',
-    subtitle: 'Blindaje Transaccional de Inventario, Conciliación de Stock, Gestión Inteligente de Variantes y Bloqueo Optimista.',
+    title: 'Notas de la versión ARA v2.3',
+    welcomeMessage: 'Resumen de cambios incorporados en la versión 2.3:',
+    subtitle: 'Estadísticas BI avanzadas, eliminación directa de inventario y control transaccional.',
     features: [
         {
+            id: 'advanced-bi-stats',
+            title: 'Estadísticas avanzadas (BI)',
+            description: 'P&L completo, comparativa vs período anterior, vista de 1 año (12 meses) y rango personalizado, proyección de mes, ABC de productos, RFM de clientes, mapa de calor y plan de reposición, con exportación a Excel.',
+            tag: 'NUEVO',
+            tagColor: 'blue',
+            iconName: 'Layers',
+            highlight: 'Panel ejecutivo + reporte Excel multi-hoja'
+        },
+        {
+            id: 'delete-fix',
+            title: 'Eliminación de productos corregida',
+            description: 'Ya no es necesario borrar dos veces: el sistema espera la confirmación del servidor antes de refrescar el inventario.',
+            tag: 'MEJORA',
+            tagColor: 'emerald',
+            iconName: 'CheckCircle2',
+            highlight: 'Borrado inmediato en un solo paso'
+        },
+        {
             id: 'inventory-shield-audit',
-            title: 'Blindaje Transaccional de Inventario y Kardex',
+            title: 'Control transaccional de inventario y Kardex',
             description: 'Descuento autoritativo en servidor para ventas POS y web, recálculo atómico de stock padre-variante, transacciones estrictas y preservación inmutable del historial de movimientos.',
             tag: 'NUEVO',
             tagColor: 'emerald',
@@ -37,35 +55,35 @@ export const LATEST_RELEASE: VersionRelease = {
         },
         {
             id: 'health-reconciliation-tab',
-            title: 'Panel de Salud y Conciliación de Stock',
-            description: 'Nueva herramienta en Analítica para auditar pedidos históricos sin descontar, contrastar stock físico contra base de datos y conciliar en lote sin duplicar movimientos.',
+            title: 'Conciliación y auditoría de stock',
+            description: 'Herramienta en Analítica para auditar pedidos históricos sin descontar, contrastar stock físico contra base de datos y conciliar en lote sin duplicar movimientos.',
             tag: 'NUEVO',
             tagColor: 'blue',
             iconName: 'CheckCircle2',
-            highlight: 'Auditoría en vivo y conciliación en 1 clic'
+            highlight: 'Auditoría y conciliación por lotes'
         },
         {
             id: 'variant-creation-fix',
-            title: 'Gestión Inteligente de Variantes y Opciones',
-            description: 'Creación aditiva y no destructiva de variantes: añadir nuevas opciones nunca borra las anteriores, con captura en vivo de borradores y sincronización bidireccional automática.',
+            title: 'Edición aditiva de variantes y opciones',
+            description: 'Al añadir nuevas opciones en un producto se conservan las variantes existentes, manteniendo sincronización entre formulario y base de datos.',
             tag: 'MEJORA',
-            tagColor: 'purple',
+            tagColor: 'blue',
             iconName: 'Layers',
-            highlight: 'Variantes 100% aditivas y fluidas'
+            highlight: 'Creación no destructiva de variantes'
         },
         {
             id: 'optimistic-locking-concurrency',
-            title: 'Bloqueo Optimista Anti-Sobrescritura',
-            description: 'Protección en guardado de catálogo de productos: detecta ventas concurrentes entre la apertura del formulario y el guardado, evitando que datos antiguos pisen el stock real.',
+            title: 'Bloqueo optimista al guardar productos',
+            description: 'Detecta ventas concurrentes entre la apertura del formulario y el guardado para evitar sobrescribir el inventario real con valores anteriores.',
             tag: 'OPTIMIZACIÓN',
             tagColor: 'amber',
             iconName: 'Lock',
-            highlight: 'Protección anti-colisión en catálogo'
+            highlight: 'Protección ante ediciones simultáneas'
         },
         {
             id: 'stagnant-stock-module',
-            title: 'Módulo de Stock Estancado y Baja Rotación',
-            description: 'Identificación inteligente de productos sin rotación o con días acumulados sin venta. Cálculo instantáneo de capital retenido por sede o global, y aplicación de ofertas relámpago protegidas con piso de costo.',
+            title: 'Reporte de stock sin rotación',
+            description: 'Identifica productos con días acumulados sin ventas, calcula capital retenido por sede o global y permite aplicar ofertas respetando el costo mínimo.',
             tag: 'MEJORA',
             tagColor: 'amber',
             iconName: 'Boxes',
@@ -73,58 +91,57 @@ export const LATEST_RELEASE: VersionRelease = {
         },
         {
             id: 'mobile-floating-nav',
-            title: 'Navegación Móvil Flotante Dinámica',
-            description: 'Barra de navegación ultraligera estilo iOS e Instagram con auto-compactación inteligente al hacer scroll hacia abajo y expansión al subir, con contador en vivo de lista de deseos.',
+            title: 'Navegación móvil compacta',
+            description: 'Barra de navegación optimizada para pantallas móviles con adaptación al desplazamiento y contador de lista de deseos.',
             tag: 'NUEVO',
-            tagColor: 'purple',
+            tagColor: 'blue',
             iconName: 'Compass',
-            highlight: 'Auto-compactación al scroll y 60 FPS'
+            highlight: 'Mejor aprovechamiento de pantalla'
         },
         {
             id: 'ios-pwa-bottom-sheet',
-            title: 'Instalador PWA para iPhone y iPad',
-            description: 'Nuevo modal instructivo estilo Bottom Sheet para iOS Safari, guiando al usuario paso a paso para añadir la tienda a su pantalla de inicio en un solo toque.',
+            title: 'Guía de instalación PWA en iOS',
+            description: 'Instrucciones paso a paso para Safari en iPhone y iPad al añadir la tienda a la pantalla de inicio.',
             tag: 'MEJORA',
             tagColor: 'blue',
             iconName: 'Smartphone',
-            highlight: 'Guía paso a paso para Safari en iOS'
+            highlight: 'Instalación guiada en Safari'
         },
         {
             id: 'thermal-receipt-oklch',
-            title: 'Tickets Térmicos y Compartir Robusto',
-            description: 'Motor de renderizado migrado a html2canvas-pro con soporte nativo de colores OKLCH. Generación y compartición directa por WhatsApp o menú nativo del móvil sin bloqueos ni distorsiones.',
+            title: 'Generación de comprobantes térmicos',
+            description: 'Renderizado actualizado con html2canvas-pro para exportar y compartir recibos por WhatsApp o menú del sistema sin distorsiones de color.',
             tag: 'OPTIMIZACIÓN',
             tagColor: 'emerald',
             iconName: 'Printer',
-            highlight: 'Compatibilidad OKLCH y descarga en 1 toque'
+            highlight: 'Exportación estable en móvil y escritorio'
         },
         {
             id: 'customers-module-cedula',
-            title: 'Módulo de Clientes 360° con Cédula',
-            description: 'Tarjetas táctiles ergonómicas con visualización destacada de la Cédula de Identidad, botón de 1-toque para copiar, acceso directo a llamada telefónica y chat de WhatsApp.',
+            title: 'Ficha de clientes con cédula y contacto rápido',
+            description: 'Visualización directa de cédula/RIF con copiado en un toque y accesos directos a llamada y WhatsApp.',
             tag: 'MEJORA',
             tagColor: 'blue',
             iconName: 'Store',
-            highlight: 'Cédula con 1-toque copiar y WhatsApp'
+            highlight: 'Acceso rápido a datos del cliente'
         },
         {
             id: 'nginx-vps-migration',
-            title: 'Arquitectura Nginx & CloudPanel VPS',
-            description: 'Infraestructura de alto rendimiento con Nginx en VPS: HTTP/2, compresión Gzip ultraveloz, control estricto de caché para Service Worker y pre-renderizado SEO para redes sociales.',
+            title: 'Infraestructura compartida en CloudPanel',
+            description: 'Núcleo único bajo Nginx con HTTP/2, compresión Gzip, control de caché para Service Worker y pre-renderizado SEO.',
             tag: 'OPTIMIZACIÓN',
             tagColor: 'emerald',
             iconName: 'Zap',
-            highlight: 'HTTP/2, velocidad extrema y estabilidad'
+            highlight: 'Despliegues centralizados'
         },
         {
             id: 'mobile-form-controls',
-            title: 'Controles Táctiles en Edición de Productos',
-            description: 'Botones ergonómicos y permanentemente visibles en móvil para eliminar imágenes o designar portada en productos y categorías sin depender de eventos hover.',
+            title: 'Controles táctiles en edición de catálogo',
+            description: 'Botones visibles en móvil para eliminar imágenes o asignar portada en productos y categorías sin depender de hover.',
             tag: 'MEJORA',
             tagColor: 'blue',
             iconName: 'SlidersHorizontal',
-            highlight: 'Ergonomía táctil en móvil y tablet'
+            highlight: 'Uso directo en móvil y tablet'
         }
     ]
 };
-

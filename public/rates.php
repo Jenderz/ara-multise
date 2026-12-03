@@ -26,18 +26,11 @@
 header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: *');
 
-// ── Configuración ─────────────────────────────────────────────────────────────
-define('CACHE_FILE', __DIR__ . '/cache/rates_cache.json');
+// ── Configuración (caché compartido en temp del SO para núcleo de solo lectura) ──
+define('CACHE_FILE', rtrim(sys_get_temp_dir(), '/\\') . '/ara_rates_cache.json');
 define('TTL_BCV',     4 * 3600); // 4 horas en segundos
 define('TTL_BINANCE', 1 * 3600); // 1 hora  en segundos
 define('HTTP_TIMEOUT', 8);        // segundos máximos por petición
-
-// ── Asegurar que existe el directorio de caché ────────────────────────────────
-if (!is_dir(__DIR__ . '/cache')) {
-    mkdir(__DIR__ . '/cache', 0755, true);
-    // Bloquear acceso web directo a la carpeta
-    file_put_contents(__DIR__ . '/cache/.htaccess', "Deny from all\n");
-}
 
 // ── Leer caché existente ──────────────────────────────────────────────────────
 $cache = [];

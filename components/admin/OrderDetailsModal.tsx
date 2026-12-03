@@ -145,6 +145,13 @@ export const OrderDetailsModal = ({ order, onClose }: { order: Order, onClose: (
                         })()}
                         <p className="text-[10px] font-bold text-gray-400 uppercase">Total Pedido</p>
                         <p className="text-3xl font-black text-ios-text dark:text-white leading-none">${order.total.toFixed(2)}</p>
+                        {order.paymentStatus && order.paymentStatus !== 'paid' && (
+                            <p className="text-xs font-bold mt-1 text-amber-600 dark:text-amber-400">
+                                {order.paymentStatus === 'credit_paid'
+                                    ? 'Crédito Saldado'
+                                    : `Abonado $${Number(order.cashPaidUsd || 0).toFixed(2)} · Saldo Fiado: $${Number(order.creditAmountUsd || 0).toFixed(2)}`}
+                            </p>
+                        )}
                     </div>
                 </div>
             </div>

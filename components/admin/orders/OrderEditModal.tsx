@@ -2,22 +2,36 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Order, Product, CartItem } from '../../../types';
 import { useStore } from '../../../context/StoreContext'; // Importar contexto para acceder a productos
-import { X, Plus, Trash2, Save, Search, User, Phone, MapPin, ChevronLeft, ChevronRight, Package, Box, Tag, DollarSign, Percent, CreditCard } from 'lucide-react';
+import { X, Plus, Trash2, Save, Search, User, Phone, MapPin, ChevronLeft, ChevronRight, Package, Box, Tag, DollarSign, Percent, CreditCard, Send } from 'lucide-react';
 import { Button, Input, LazyImage } from '../../UIComponents';
 import { DEFAULT_IMAGE } from '../../../config';
 import { VariantSelectorModal } from '../pos/POSModals';
+import { api } from '../../../services/api';
 
 interface OrderEditModalProps {
     order: Order;
     onSave: (o: Order) => void;
     onClose: () => void;
+    crmEnabled?: boolean;
 }
 
-export const OrderEditModal: React.FC<OrderEditModalProps> = ({ order, onSave, onClose }) => {
+export const OrderEditModal: React.FC<OrderEditModalProps> = ({ order, onSave, onClose, crmEnabled }) => {
     const { products, settings } = useStore(); // Acceso al inventario y settings para métodos de pago
     const [formData, setFormData] = useState<Order>(JSON.parse(JSON.stringify(order))); // Deep copy
     const [activeTab, setActiveTab] = useState<'general' | 'items'>('items');
     const [isSaving, setIsSaving] = useState(false);
+    const [isSendingBudget, setIsSendingBudget] = useState(false);
+
+    const isCrmActive = useMemo(() => {
+        if (settings.plugin_crm_enabled === false) return false;
+        if (typeof crmEnabled === 'boolean') return crmEnabled;
+        try {
+            const tier = sessionStorage.getItem('ara_crm_tier');
+            return !!tier && tier !== 'off';
+        } catch {
+            return false;
+        }
+    }, [crmEnabled, settings.plugin_crm_enabled]);
     
     // --- ESTADOS PARA AGREGAR PRODUCTOS ---
     const [searchTerm, setSearchTerm] = useState('');
@@ -176,27 +190,44 @@ export const OrderEditModal: React.FC<OrderEditModalProps> = ({ order, onSave, o
         setManualItem({ title: '', price: '', qty: '1' });
     };
 
+    const buildFinalOrder = (): Order => {
+        const subtotal = formData.items.reduce((sum, item) => sum + (item.price * item.quantity), 0);
+        const val = parseFloat(discountValue) || 0;
+        const discountAmount = discountType === 'percent' ? subtotal * (val / 100) : Math.min(subtotal, val);
+        const finalTotal = Math.max(0, subtotal - discountAmount);
+
+        return {
+            ...formData,
+            subtotal,
+            discount: discountAmount,
+            total: finalTotal
+        };
+    };
+
     const handleSave = async () => {
         setIsSaving(true);
         try {
-            const subtotal = formData.items.reduce((sum, item) => sum + (item.price * item.quantity), 0);
-            const val = parseFloat(discountValue) || 0;
-            const discountAmount = discountType === 'percent' ? subtotal * (val / 100) : Math.min(subtotal, val);
-            const finalTotal = Math.max(0, subtotal - discountAmount);
-
-            const finalOrderToSave: Order = {
-                ...formData,
-                subtotal,
-                discount: discountAmount,
-                total: finalTotal
-            };
-
-            await onSave(finalOrderToSave);
+            await onSave(buildFinalOrder());
             onClose();
         } catch (e: any) {
             alert(e?.message || "Error al guardar el pedido");
         } finally {
             setIsSaving(false);
+        }
+    };
+
+    const handleSaveAndSendBudget = async () => {
+        setIsSendingBudget(true);
+        try {
+            const finalOrder = buildFinalOrder();
+            await onSave(finalOrder);
+            await api.crmSendOrderBudget(finalOrder.id);
+            alert('Presupuesto actualizado y enviado por WhatsApp al cliente.');
+            onClose();
+        } catch (e: any) {
+            alert(e?.message || 'No se pudo reenviar el presupuesto por WhatsApp');
+        } finally {
+            setIsSendingBudget(false);
         }
     };
 
@@ -391,9 +422,19 @@ export const OrderEditModal: React.FC<OrderEditModalProps> = ({ order, onSave, o
                         </div>
                     </div>
                     
-                    <div className="flex gap-2">
-                        <Button variant="secondary" onClick={onClose} className="flex-1">Cancelar</Button>
-                        <Button onClick={handleSave} loading={isSaving} className="flex-[2] gap-2 shadow-lg">
+                    <div className="flex flex-wrap gap-2">
+                        <Button variant="secondary" onClick={onClose} className="flex-1 min-w-[90px]">Cancelar</Button>
+                        {isCrmActive && formData.status === 'pending' && !!formData.customerPhone && (
+                            <Button
+                                onClick={handleSaveAndSendBudget}
+                                loading={isSendingBudget}
+                                disabled={isSaving}
+                                className="flex-[2] gap-2 bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg"
+                            >
+                                <Send size={15}/> Guardar y Enviar Presupuesto WA
+                            </Button>
+                        )}
+                        <Button onClick={handleSave} loading={isSaving} disabled={isSendingBudget} className="flex-[2] gap-2 shadow-lg">
                             <Save size={16}/> Guardar Cambios
                         </Button>
                     </div>

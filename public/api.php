@@ -12,7 +12,8 @@
 $_rl_ip     = $_SERVER['HTTP_CF_CONNECTING_IP'] 
     ?? (isset($_SERVER['HTTP_X_FORWARDED_FOR']) ? trim(explode(',', $_SERVER['HTTP_X_FORWARDED_FOR'])[0]) : null)
     ?? ($_SERVER['REMOTE_ADDR'] ?? 'unknown');
-$_rl_file   = sys_get_temp_dir() . '/rl_' . md5($_rl_ip) . '.json';
+$_rl_host   = strtolower(preg_replace('/^www\./i', '', $_SERVER['HTTP_HOST'] ?? 'localhost'));
+$_rl_file   = sys_get_temp_dir() . '/rl_' . md5($_rl_host . '|' . $_rl_ip) . '.json';
 $_rl_now    = time();
 $_rl_window = 60;  // ventana de 60 segundos
 $_rl_max    = 120; // máximo 120 req/min por IP
@@ -35,14 +36,85 @@ if ($_rl_data['count'] > $_rl_max) {
 @file_put_contents($_rl_file, json_encode($_rl_data), LOCK_EX);
 // ════════════════════════════════════════════════════════════════════
 
-// 1. Cargar Núcleo
-if (file_exists(__DIR__ . '/lib/config.php')) {
-    require_once __DIR__ . '/lib/config.php';
-} else {
-    require_once __DIR__ . '/lib/config.example.php';
-}
+// 1. Cargar Núcleo y Contexto del Tenant
+require_once __DIR__ . '/lib/tenant.php';
 require_once __DIR__ . '/lib/schema.php';
 require_once __DIR__ . '/lib/auth.php';
+
+// --- CANJE DE TICKET SSO DE UN SOLO USO (SOPORTE DESDE SUPER-ADMIN) ---
+if (($_GET['action'] ?? '') === 'sso_exchange') {
+    header('X-Robots-Tag: noindex, nofollow');
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Referrer-Policy: no-referrer');
+
+    $ticket = trim((string)($_GET['ticket'] ?? ''));
+    if (!preg_match('/^[a-f0-9]{48,64}$/', $ticket)) {
+        http_response_code(403);
+        header('Content-Type: text/html; charset=UTF-8');
+        echo '<!DOCTYPE html><html lang="es"><body style="font-family:system-ui,sans-serif;padding:40px;color:#111;"><h3>Enlace de acceso no válido</h3><p>El ticket de soporte es inválido o ha expirado.</p></body></html>';
+        exit;
+    }
+
+    $ticketFile = TENANT_ROOT . '/.sso_' . $ticket . '.json';
+    if (!is_file($ticketFile)) {
+        http_response_code(403);
+        header('Content-Type: text/html; charset=UTF-8');
+        echo '<!DOCTYPE html><html lang="es"><body style="font-family:system-ui,sans-serif;padding:40px;color:#111;"><h3>Enlace expirado o ya utilizado</h3><p>Genera un nuevo acceso desde el Panel Super-Admin.</p></body></html>';
+        exit;
+    }
+
+    $rawTicket = @file_get_contents($ticketFile);
+    @unlink($ticketFile); // Estricto un solo uso
+    $tData = safeJsonDecode($rawTicket);
+
+    if (empty($tData['exp']) || time() > intval($tData['exp'])) {
+        http_response_code(403);
+        header('Content-Type: text/html; charset=UTF-8');
+        echo '<!DOCTYPE html><html lang="es"><body style="font-family:system-ui,sans-serif;padding:40px;color:#111;"><h3>Ticket expirado</h3><p>El enlace de acceso temporal ha caducado (máximo 60 segundos).</p></body></html>';
+        exit;
+    }
+
+    try {
+        $pdoSso = getDBConnection();
+        $secret = getServerSecret($pdoSso);
+        $supportUser = [
+            'id'               => 'ara-support',
+            'username'         => 'soporte',
+            'name'             => 'Soporte Técnico',
+            'role'             => 'admin',
+            'permissions'      => ['all'],
+            'assignedBranchId' => 0,
+        ];
+        $jwt = generateSessionToken($supportUser, $secret, 7200); // 2 horas
+
+        try {
+            $pdoSso->prepare("INSERT INTO `activity_logs` (id, user_id, user_name, user_role, action, details, ip_address, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+                ->execute([
+                    generateUniqueId(),
+                    'ara-support',
+                    'Soporte Técnico (' . ($tData['actor'] ?? 'admin') . ')',
+                    'admin',
+                    'sso_login',
+                    'Acceso directo de soporte desde Panel Super-Admin',
+                    $_rl_ip ?? ($_SERVER['REMOTE_ADDR'] ?? ''),
+                    time() * 1000
+                ]);
+        } catch (\Throwable $logErr) {}
+
+        $jwtJson  = json_encode($jwt, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $userJson = json_encode($supportUser, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        header('Content-Type: text/html; charset=UTF-8');
+        echo "<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"UTF-8\"><meta name=\"robots\" content=\"noindex,nofollow\"><title>Redirigiendo...</title></head><body><script>try{localStorage.setItem('lyberate_auth_token',{$jwtJson});localStorage.setItem('lyberate_user',JSON.stringify({$userJson}));localStorage.setItem('lyberate_role','admin');}catch(e){}window.location.replace('/#/admin');</script></body></html>";
+        exit;
+    } catch (\Throwable $e) {
+        http_response_code(500);
+        header('Content-Type: text/html; charset=UTF-8');
+        echo '<!DOCTYPE html><html lang="es"><body style="font-family:system-ui,sans-serif;padding:40px;color:#111;"><h3>Error de autenticación SSO</h3><p>No se pudo iniciar la sesión de soporte en esta tienda.</p></body></html>';
+        exit;
+    }
+}
+
+araInitApiRuntime();
 
 // --- SEGURIDAD DE APLICACIÓN (PARA EVITAR BLOQUEOS ANTIVIRUS) ---
 header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
@@ -57,15 +129,24 @@ if (($_SERVER['HTTP_X_APP_TOKEN'] ?? '') !== 'AraEcom_v5_Secure') {
 }
 // ------------------------------------------------------------- 
 
-// 2. Iniciar DB y Migraciones Condicionales (Previene bloqueo DDL en cada request)
+// Verificar suspensión comercial de la tienda (controlada desde Super-Admin)
+$suspendFile = TENANT_ROOT . '/.suspended.json';
+if (is_file($suspendFile)) {
+    $sData = safeJsonDecode(@file_get_contents($suspendFile));
+    if (!empty($sData['suspended'])) {
+        jsonResponse([
+            'error'     => 'STORE_SUSPENDED',
+            'suspended' => true,
+            'reason'    => !empty($sData['reason']) ? $sData['reason'] : 'Esta tienda se encuentra temporalmente suspendida.',
+            'contact'   => $sData['contact'] ?? ''
+        ], 402);
+    }
+}
+
+// 2. Iniciar DB y Migraciones Condicionales aisladas por tienda
 $pdo = getDBConnection();
 
-$schemaLock = __DIR__ . '/.schema_version';
-$currentSchemaVersion = 13;
-if (!file_exists($schemaLock) || intval(@file_get_contents($schemaLock)) < $currentSchemaVersion) {
-    checkAndMigrateDB($pdo);
-    @file_put_contents($schemaLock, strval($currentSchemaVersion));
-}
+ensureTenantSchemaMigrated($pdo, TENANT_SCHEMA_LOCK);
 
 // 3. Contexto
 $branchId = isset($_SERVER['HTTP_X_BRANCH_ID']) ? intval($_SERVER['HTTP_X_BRANCH_ID']) : 1;
@@ -101,7 +182,11 @@ try {
                 jsonResponse(['error' => 'Acceso denegado. Se requiere rol de administrador.'], 403);
             }
             checkAndMigrateDB($pdo);
-            @file_put_contents(__DIR__ . '/.schema_version', strval($currentSchemaVersion));
+            $lockDir = dirname(TENANT_SCHEMA_LOCK);
+            if (!is_dir($lockDir)) {
+                @mkdir($lockDir, 0755, true);
+            }
+            @file_put_contents(TENANT_SCHEMA_LOCK, strval(ARA_SCHEMA_VERSION));
             jsonResponse(['status' => 'success', 'message' => 'Base de datos migrada e indexada correctamente.']);
             break;
 
@@ -133,6 +218,10 @@ try {
         case 'get_stagnant_stock':
             require_once 'lib/read.php';
             handleGetStagnantStock($pdo, $branchId);
+            break;
+        case 'get_advanced_stats':
+            require_once 'lib/analytics.php';
+            handleGetAdvancedStats($pdo, $branchId);
             break;
 
         // --- ESCRITURA ---
@@ -220,15 +309,15 @@ try {
         // --- OTROS (Simples) ---
         case 'delete_product':
             require_once 'lib/write.php';
-            handleDelete($pdo, 'products', 'id', $input['id']);
+            handleDelete($pdo, 'products', 'id', $input['id'] ?? '');
             break;
         case 'delete_order':
             require_once 'lib/write.php';
-            handleDelete($pdo, 'orders', 'id', $input['id']);
+            handleDelete($pdo, 'orders', 'id', $input['id'] ?? '');
             break;
         case 'delete_customer':
             require_once 'lib/write.php';
-            handleDelete($pdo, 'customers', 'phone', $input['phone']);
+            handleDelete($pdo, 'customers', 'phone', $input['phone'] ?? '');
             break;
         case 'save_category':
             $authUser = getAuthUser($pdo);
@@ -358,8 +447,8 @@ try {
             $imgData = base64_decode($cleanB64);
             if ($imgData === false) jsonResponse(['error' => 'Invalid base64 image data'], 400);
 
-            // Directorio screenshots en raíz
-            $screenshotsDir = __DIR__ . '/screenshots';
+            // Directorio screenshots aislado por tienda
+            $screenshotsDir = TENANT_SCREENSHOTS_DIR;
             if (!is_dir($screenshotsDir)) {
                 mkdir($screenshotsDir, 0755, true);
             }
@@ -393,8 +482,12 @@ try {
             $imgData = base64_decode($cleanB64);
             if ($imgData === false) jsonResponse(['error' => 'Invalid base64 image data'], 400);
 
-            // Ruta al icono principal
-            $iconPath = __DIR__ . '/icon.png';
+            // Ruta al icono principal aislado por tienda
+            $iconPath = TENANT_ICON_PATH;
+            $iconDir = dirname($iconPath);
+            if (!is_dir($iconDir)) {
+                @mkdir($iconDir, 0755, true);
+            }
 
             if (file_put_contents($iconPath, $imgData)) {
                 $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
@@ -429,8 +522,8 @@ try {
             $storeFolder = preg_replace('/^www\./', '', $host);
             $storeFolder = preg_replace('/[^a-zA-Z0-9_\-\.]/', '_', $storeFolder);
 
-            // Crear directorio local si no existe
-            $uploadDir = __DIR__ . '/uploads/' . $storeFolder;
+            // Crear directorio local aislado por tienda si no existe
+            $uploadDir = TENANT_UPLOADS_DIR . '/' . $storeFolder;
             if (!is_dir($uploadDir)) {
                 mkdir($uploadDir, 0755, true);
             }
@@ -460,6 +553,10 @@ try {
                 $auth     = $keys['auth'] ?? '';
                 $bId      = !empty($sub['branchId']) ? intval($sub['branchId']) : 1;
                 $userName = !empty($sub['userName']) ? trim($sub['userName']) : null;
+                $staffAuth = getAuthUser($pdo);
+                if ($staffAuth && in_array($staffAuth['role'] ?? '', ['admin', 'master', 'seller', 'cashier'], true)) {
+                    $userName = 'staff:' . ($staffAuth['username'] ?: ($staffAuth['role'] ?? 'admin'));
+                }
                 $cartJson = !empty($sub['cart']) ? safeJsonEncode($sub['cart']) : null;
                 $cartUpdated = $cartJson ? date('Y-m-d H:i:s') : null;
 
@@ -486,22 +583,28 @@ try {
                 $cart = $input['cart'] ?? [];
                 $cartEmpty = empty($cart);
                 $cartJson = $cartEmpty ? null : safeJsonEncode($cart);
+                $staffAuth = getAuthUser($pdo);
+                $staffTag = ($staffAuth && in_array($staffAuth['role'] ?? '', ['admin', 'master', 'seller', 'cashier'], true))
+                    ? ('staff:' . ($staffAuth['username'] ?: ($staffAuth['role'] ?? 'admin')))
+                    : null;
 
                 if ($hasCart) {
                     $stmt = $pdo->prepare("UPDATE `push_subscriptions` SET 
                         cart_items = :cart, 
                         cart_updated_at = :cart_time, 
-                        cart_notified = 0, 
+                        cart_notified = 0,
+                        user_name = COALESCE(:uname, user_name),
                         last_active = NOW() 
                         WHERE endpoint = :endpoint");
                     $stmt->execute([
                         ':cart' => $cartJson,
                         ':cart_time' => $cartEmpty ? null : date('Y-m-d H:i:s'),
+                        ':uname' => $staffTag,
                         ':endpoint' => $endpoint
                     ]);
                 } else {
-                    $stmt = $pdo->prepare("UPDATE `push_subscriptions` SET last_active = NOW() WHERE endpoint = ?");
-                    $stmt->execute([$endpoint]);
+                    $stmt = $pdo->prepare("UPDATE `push_subscriptions` SET user_name = COALESCE(?, user_name), last_active = NOW() WHERE endpoint = ?");
+                    $stmt->execute([$staffTag, $endpoint]);
                 }
             }
             jsonResponse(['status' => 'success']);
@@ -609,6 +712,16 @@ try {
             break;
 
         default:
+            if (strpos($action, 'credits_') === 0) {
+                require_once __DIR__ . '/lib/credits_api.php';
+                handleCreditsAction($pdo, $action, $input, $branchId);
+                break;
+            }
+            if (strpos($action, 'crm_') === 0) {
+                require_once __DIR__ . '/lib/crm_api.php';
+                handleCrmAction($pdo, $action, $input);
+                break;
+            }
             jsonResponse(['message' => 'API LYBERATE 4.0 Modular - OK', 'branch' => $branchId]);
             break;
     }

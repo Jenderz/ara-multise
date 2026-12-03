@@ -1,21 +1,39 @@
 
 import React, { useRef, useState, useMemo } from 'react';
 import { Order, StoreSettings } from '../../../types';
-import { X, Printer, Download, Share2, Loader2 } from 'lucide-react';
+import { X, Printer, Download, Share2, Loader2, Send, CheckCircle2 } from 'lucide-react';
 import { Button } from '../../UIComponents';
 import { useStore } from '../../../context/StoreContext';
+import { api } from '../../../services/api';
 import html2canvas from 'html2canvas-pro';
 
 interface ReceiptModalProps {
     order: Order;
     settings: StoreSettings;
     onClose: () => void;
+    crmEnabled?: boolean;
+    onCrmSent?: () => void;
 }
 
-export const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, settings, onClose }) => {
+export const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, settings, onClose, crmEnabled, onCrmSent }) => {
     const { activeExchangeRate, activeCurrencySymbol, branches } = useStore();
     const receiptRef = useRef<HTMLDivElement>(null);
     const [isGenerating, setIsGenerating] = useState(false);
+    const [isSendingCrm, setIsSendingCrm] = useState(false);
+    const [crmSentOk, setCrmSentOk] = useState(false);
+
+    const isBudget = order.status === 'pending';
+    const isCreditPending = (order.creditAmountUsd ?? 0) > 0.009 || order.paymentStatus === 'credit_unpaid' || order.paymentStatus === 'credit_partial';
+    const isCrmActive = useMemo(() => {
+        if (settings.plugin_crm_enabled === false) return false;
+        if (typeof crmEnabled === 'boolean') return crmEnabled;
+        try {
+            const tier = sessionStorage.getItem('ara_crm_tier');
+            return !!tier && tier !== 'off';
+        } catch {
+            return false;
+        }
+    }, [crmEnabled, settings.plugin_crm_enabled]);
 
     // --- CÁLCULOS FINANCIEROS ---
     const financialData = useMemo(() => {
@@ -151,7 +169,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, settings, onC
                     <div class="text-center">
                         ${settings.logoUrl ? `<img src="${settings.logoUrl}" />` : ''}
                         <div class="font-bold" style="font-size:14px; text-transform:uppercase">${settings.storeName}</div>
-                        <div class="font-bold" style="font-size:11px; margin: 4px 0;">RECIBO NO FISCAL</div>
+                        <div class="font-bold" style="font-size:11px; margin: 4px 0;">${isBudget ? 'PRESUPUESTO / COTIZACIÓN' : 'RECIBO NO FISCAL'}</div>
                         <div class="text-xs">${settings.contactAddress || ''}</div>
                         <div class="text-xs">Tel: ${settings.whatsappNumber || ''}</div>
                         <div class="text-xs">${new Date(order.date || Date.now()).toLocaleString()}</div>
@@ -194,6 +212,15 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, settings, onC
                             <span>TOTAL:</span>
                             <span>${getPriceString(order.total)}</span>
                         </div>
+                        ${isCreditPending ? `
+                        <div class="total-row" style="margin-top:4px">
+                            <span>Abono / Inicial:</span>
+                            <span>${getPriceString(order.cashPaidUsd || 0)}</span>
+                        </div>
+                        <div class="total-row grand-total" style="font-size:13px; border-top:1px dashed #000; padding-top:4px; margin-top:4px">
+                            <span>SALDO FIADO PENDIENTE:</span>
+                            <span>${getPriceString(order.creditAmountUsd || 0)}</span>
+                        </div>` : ''}
                         <div class="total-row" style="margin-top:5px; font-style:italic">
                             <span>Método:</span>
                             <span>${order.paymentMethod}</span>
@@ -207,7 +234,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, settings, onC
                     <div class="border-t"></div>
 
                     <div class="text-center text-xs" style="margin-top:15px">
-                        <p style="font-weight:bold;">¡GRACIAS POR SU COMPRA!</p>
+                        ${isCreditPending ? `
+                        <p style="font-size:10px; margin-bottom:14px;">Compromiso de pago registrado en libreta.</p>
+                        <div style="border-top:1px solid #000; width:80%; margin:18px auto 4px auto; padding-top:3px; font-size:9px;">Firma del Cliente</div>` : `<p style="font-weight:bold;">¡GRACIAS POR SU COMPRA!</p>`}
                         <p style="font-size:9px; color:#888; margin-top:5px;">Tecnología Lyberate</p>
                     </div>
                 </div>
@@ -239,8 +268,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, settings, onC
             `Subtotal: $${financialData.subtotal.toFixed(2)}\n` +
             (financialData.hasDiscount ? `Descuento: -$${financialData.discount.toFixed(2)}\n` : '') +
             `*TOTAL: $${order.total.toFixed(2)} (${totalBs} Bs)*\n` +
-            `Método: ${order.paymentMethod}\n\n` +
-            `¡Gracias por su compra! 🙏`;
+            (isCreditPending
+                ? `Inicial abonada: $${Number(order.cashPaidUsd || 0).toFixed(2)}\n*SALDO PENDIENTE FIADO: $${Number(order.creditAmountUsd || 0).toFixed(2)}*\n`
+                : `Método: ${order.paymentMethod}\n`) +
+            `\n¡Gracias por su confianza! 🙏`;
         const encoded = encodeURIComponent(message);
         const url = phone ? `https://api.whatsapp.com/send?phone=${phone}&text=${encoded}` : `https://api.whatsapp.com/send?text=${encoded}`;
         window.open(url, '_blank');
@@ -300,7 +331,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, settings, onC
             const image = canvas.toDataURL("image/png");
             const link = document.createElement('a');
             link.href = image;
-            link.download = `Recibo_${order.id.slice(0, 8)}.png`;
+            link.download = `${isBudget ? 'Presupuesto' : 'Recibo'}_${order.id.slice(0, 8)}.png`;
             document.body.appendChild(link);
             link.click();
             setTimeout(() => {
@@ -366,13 +397,35 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, settings, onC
         }
     };
 
+    const handleSendViaCrm = async () => {
+        if (!order.customerPhone) {
+            alert('Este pedido no tiene teléfono del cliente registrado.');
+            return;
+        }
+        setIsSendingCrm(true);
+        setCrmSentOk(false);
+        try {
+            const canvas = await generateCanvas();
+            const dataUrl = canvas ? canvas.toDataURL('image/png') : undefined;
+            await api.crmSendOrderBudget(order.id, dataUrl);
+            setCrmSentOk(true);
+            onCrmSent?.();
+        } catch (err: any) {
+            alert(err?.message || 'No se pudo enviar por WhatsApp CRM.');
+        } finally {
+            setIsSendingCrm(false);
+        }
+    };
+
     return (
         <div className="fixed inset-0 z-[150] flex items-center justify-center p-4">
             <div className="absolute inset-0 bg-black/70 backdrop-blur-sm animate-fade-in" onClick={onClose} />
             <div className="bg-white dark:bg-zinc-800 w-full max-w-sm rounded-3xl shadow-2xl relative animate-slide-up flex flex-col max-h-[90vh]">
 
                 <div className="p-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50 dark:bg-black/20 rounded-t-3xl">
-                    <h3 className="font-bold dark:text-white flex items-center gap-2 text-sm"><Printer size={16} /> Ticket de Venta</h3>
+                    <h3 className="font-bold dark:text-white flex items-center gap-2 text-sm">
+                        <Printer size={16} /> {isBudget ? 'Presupuesto / Cotización' : 'Ticket de Venta'}
+                    </h3>
                     <button onClick={onClose}><X size={20} className="dark:text-white hover:text-red-500 transition" /></button>
                 </div>
 
@@ -383,7 +436,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, settings, onC
                         <div className="text-center mb-4">
                             {settings.logoUrl && <img src={settings.logoUrl} alt="Logo" className="max-w-[80px] mx-auto mb-2 grayscale" crossOrigin="anonymous" />}
                             <h2 className="text-sm font-bold uppercase">{settings.storeName}</h2>
-                            <p className="text-xs font-bold uppercase mt-1 mb-1">Recibo No Fiscal</p>
+                            <p className={`text-xs font-bold uppercase mt-1 mb-1 ${isBudget || isCreditPending ? 'inline-block px-2 py-0.5 bg-amber-100 text-amber-900 border border-amber-400 rounded' : ''}`}>
+                                {isBudget ? 'Presupuesto' : (isCreditPending ? 'Nota de Fiado / Crédito' : 'Recibo No Fiscal')}
+                            </p>
                             <p className="text-[10px]">{settings.contactAddress}</p>
                             <p className="text-[10px]">Tel: {settings.whatsappNumber}</p>
                             <p className="text-[10px] mt-1">{new Date(order.date || Date.now()).toLocaleString()}</p>
@@ -468,6 +523,19 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, settings, onC
                                 <PriceDisplay amount={order.total} bold />
                             </div>
 
+                            {isCreditPending && (
+                                <div className="mt-1 pt-2 border-t border-dashed border-amber-500 space-y-1">
+                                    <div className="flex justify-between items-center text-xs">
+                                        <span>Abono / Inicial:</span>
+                                        <PriceDisplay amount={Number(order.cashPaidUsd || 0)} />
+                                    </div>
+                                    <div className="flex justify-between items-center text-xs font-black text-amber-700">
+                                        <span>SALDO PENDIENTE FIADO:</span>
+                                        <PriceDisplay amount={Number(order.creditAmountUsd || 0)} bold />
+                                    </div>
+                                </div>
+                            )}
+
                             <div className="text-[10px] italic mt-1">Método: {order.paymentMethod}</div>
 
                             {settings.priceDisplayMode === 'both' && (
@@ -478,7 +546,19 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, settings, onC
                         </div>
 
                         <div className="mt-6 text-center text-[10px]">
-                            <p className="font-bold mb-1">¡GRACIAS POR SU COMPRA!</p>
+                            {isCreditPending && (
+                                <div className="mb-3 pt-4">
+                                    <div className="w-4/5 mx-auto border-t border-black pt-1 text-[9px] font-bold uppercase">
+                                        Firma del Cliente (Compromiso)
+                                    </div>
+                                </div>
+                            )}
+                            <p className="font-bold mb-1">
+                                {isBudget ? 'PRESUPUESTO SUJETO A DISPONIBILIDAD' : (isCreditPending ? 'CUENTA REGISTRADA EN LIBRETA' : '¡GRACIAS POR SU COMPRA!')}
+                            </p>
+                            {isBudget && (
+                                <p className="text-[9px] text-gray-600 mb-1">No reserva inventario hasta confirmar pago.</p>
+                            )}
                             <p className="text-[9px] text-gray-400 opacity-70">Tecnología Lyberate</p>
                         </div>
                     </div>
@@ -487,6 +567,20 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ order, settings, onC
                 </div>
 
                 <div className="p-4 bg-white dark:bg-zinc-800 border-t border-gray-100 dark:border-white/5 space-y-2 rounded-b-3xl">
+                    {isCrmActive && !!order.customerPhone && (
+                        <Button
+                            onClick={handleSendViaCrm}
+                            disabled={isSendingCrm || isGenerating}
+                            className={`w-full text-xs h-10 gap-2 text-white ${crmSentOk ? 'bg-emerald-600' : 'bg-ios-blue hover:bg-blue-600'}`}
+                        >
+                            {isSendingCrm ? <Loader2 size={16} className="animate-spin" /> : crmSentOk ? <CheckCircle2 size={16} /> : <Send size={16} />}
+                            {crmSentOk
+                                ? '¡Enviado por WhatsApp!'
+                                : isBudget
+                                    ? 'Enviar Presupuesto PNG por WhatsApp'
+                                    : 'Enviar Comprobante por WhatsApp'}
+                        </Button>
+                    )}
                     <div className="grid grid-cols-2 gap-2">
                         <Button onClick={handlePrint} variant="secondary" className="text-xs h-10 gap-2">
                             <Printer size={16} /> Imprimir

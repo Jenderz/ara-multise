@@ -431,7 +431,7 @@ function handleSaveOrder($pdo, $input, $branchId)
     $pdo->beginTransaction();
     try {
         // 1. Verificar orden existente y su estado de stock previo con bloqueo de fila
-        $stmtCheck = $pdo->prepare("SELECT status, items, stock_deducted, branch_id FROM `orders` WHERE id = ? FOR UPDATE");
+        $stmtCheck = $pdo->prepare("SELECT status, items, stock_deducted, branch_id, date, credit_account_id, payment_status, cash_paid_usd, credit_amount_usd FROM `orders` WHERE id = ? FOR UPDATE");
         $stmtCheck->execute([strval($o['id'])]);
         $existingOrder = $stmtCheck->fetch(PDO::FETCH_ASSOC);
 
@@ -631,6 +631,7 @@ function handleSaveOrder($pdo, $input, $branchId)
         $movementInsert = $pdo->prepare("INSERT INTO `product_movements` (id, product_id, branch_id, user_id, user_name, type, amount, stock_after, reference, date) VALUES (?,?,?,?,?,?,?,?,?,?)");
         $stockFetch = $pdo->prepare("SELECT `stock` FROM `inventory` WHERE `product_id` = ? AND `branch_id` = ?");
         $trackStmt = $pdo->prepare("SELECT track_stock, title FROM `products` WHERE `id` = ?");
+        $stockAfterMap = [];
 
         // Soporte de configuración para permitir stock negativo (sobregiro en POS)
         $allowNegativeStock = false;
@@ -899,13 +900,24 @@ function handleSaveOrder($pdo, $input, $branchId)
             }
         }
 
-        // 5. Guardar Orden con estado de stock_deducted actualizado y código de cupón
-        $smtInsert = "INSERT INTO `orders` (id, branch_id, customer_name, customer_phone, customer_address, items, subtotal, discount, total, `status`, `date`, payment_method, seller_id, seller_name, seller_commission, commission_rate, advisor_id, advisor_name, advisor_commission, advisor_rate, delivery_method, pickup_branch_id, stock_deducted, coupon_code, client_date) 
-        VALUES (:id, :branch_id, :customer_name, :customer_phone, :customer_address, :items, :subtotal, :discount, :total, :status, :date, :payment_method, :seller_id, :seller_name, :seller_commission, :commission_rate, :advisor_id, :advisor_name, :advisor_commission, :advisor_rate, :delivery_method, :pickup_branch_id, :stock_deducted, :coupon_code, :client_date) 
+        // 4.5 Sincronización transaccional de Cuentas por Cobrar / Fiados y Saldo a Favor (si aplica)
+        $creditMeta = null;
+        if (is_file(__DIR__ . '/credits_ledger.php')) {
+            require_once __DIR__ . '/credits_ledger.php';
+            $creditMeta = creditsSyncOrderCreditInTx($pdo, $o, $orderDate, $activeBranchId, $existingOrder, $authUser);
+        }
+        $ordPayStatus = $creditMeta['payment_status'] ?? ($existingOrder['payment_status'] ?? ($o['paymentStatus'] ?? 'paid'));
+        $ordCreditAccId = $creditMeta ? ($creditMeta['credit_account_id'] ?? null) : ($existingOrder['credit_account_id'] ?? null);
+        $ordCashPaid = $creditMeta ? floatval($creditMeta['cash_paid_usd'] ?? 0) : ($existingOrder ? floatval($existingOrder['cash_paid_usd'] ?? 0) : ($newStatus === 'completed' ? floatval($o['total'] ?? 0) : 0.0));
+        $ordCreditAmt = $creditMeta ? floatval($creditMeta['credit_amount_usd'] ?? 0) : ($existingOrder ? floatval($existingOrder['credit_amount_usd'] ?? 0) : 0.0);
+
+        // 5. Guardar Orden con estado de stock_deducted actualizado, código de cupón y enlace a crédito
+        $smtInsert = "INSERT INTO `orders` (id, branch_id, customer_name, customer_phone, customer_address, items, subtotal, discount, total, `status`, `date`, payment_method, payment_status, credit_account_id, cash_paid_usd, credit_amount_usd, seller_id, seller_name, seller_commission, commission_rate, advisor_id, advisor_name, advisor_commission, advisor_rate, delivery_method, pickup_branch_id, stock_deducted, coupon_code, client_date) 
+        VALUES (:id, :branch_id, :customer_name, :customer_phone, :customer_address, :items, :subtotal, :discount, :total, :status, :date, :payment_method, :payment_status, :credit_account_id, :cash_paid_usd, :credit_amount_usd, :seller_id, :seller_name, :seller_commission, :commission_rate, :advisor_id, :advisor_name, :advisor_commission, :advisor_rate, :delivery_method, :pickup_branch_id, :stock_deducted, :coupon_code, :client_date) 
         ON DUPLICATE KEY UPDATE 
         `status`=VALUES(`status`), 
         `branch_id`=VALUES(`branch_id`), 
-        customer_name=VALUES(customer_name), customer_phone=VALUES(customer_phone), customer_address=VALUES(customer_address), items=VALUES(items), subtotal=VALUES(subtotal), discount=VALUES(discount), total=VALUES(total), payment_method=VALUES(payment_method), seller_id=VALUES(seller_id), seller_name=VALUES(seller_name), seller_commission=VALUES(seller_commission), commission_rate=VALUES(commission_rate), advisor_id=VALUES(advisor_id), advisor_name=VALUES(advisor_name), advisor_commission=VALUES(advisor_commission), advisor_rate=VALUES(advisor_rate), delivery_method=VALUES(delivery_method), pickup_branch_id=VALUES(pickup_branch_id), stock_deducted=VALUES(stock_deducted), coupon_code=VALUES(coupon_code)";
+        customer_name=VALUES(customer_name), customer_phone=VALUES(customer_phone), customer_address=VALUES(customer_address), items=VALUES(items), subtotal=VALUES(subtotal), discount=VALUES(discount), total=VALUES(total), payment_method=VALUES(payment_method), payment_status=VALUES(payment_status), credit_account_id=VALUES(credit_account_id), cash_paid_usd=VALUES(cash_paid_usd), credit_amount_usd=VALUES(credit_amount_usd), seller_id=VALUES(seller_id), seller_name=VALUES(seller_name), seller_commission=VALUES(seller_commission), commission_rate=VALUES(commission_rate), advisor_id=VALUES(advisor_id), advisor_name=VALUES(advisor_name), advisor_commission=VALUES(advisor_commission), advisor_rate=VALUES(advisor_rate), delivery_method=VALUES(delivery_method), pickup_branch_id=VALUES(pickup_branch_id), stock_deducted=VALUES(stock_deducted), coupon_code=VALUES(coupon_code)";
 
         $stmt = $pdo->prepare($smtInsert);
         $stmt->execute([
@@ -921,6 +933,10 @@ function handleSaveOrder($pdo, $input, $branchId)
             ':status' => $newStatus,
             ':date' => $orderDate,
             ':payment_method' => $o['paymentMethod'] ?? '',
+            ':payment_status' => $ordPayStatus,
+            ':credit_account_id' => $ordCreditAccId,
+            ':cash_paid_usd' => $ordCashPaid,
+            ':credit_amount_usd' => $ordCreditAmt,
             ':seller_id' => $o['sellerId'] ?? '',
             ':seller_name' => $o['sellerName'] ?? '',
             ':seller_commission' => floatval($o['sellerCommission'] ?? ($o['seller_commission'] ?? 0)),
@@ -948,11 +964,108 @@ function handleSaveOrder($pdo, $input, $branchId)
             } catch (Exception $e) {}
         }
 
+        // Hook asíncrono CRM WhatsApp (post-commit, cero latencia para POS/Checkout)
+        $crmAutoSent = false;
+        try {
+            $statusChanged = ($oldStatus !== $newStatus);
+            if ($statusChanged && in_array($newStatus, ['pending', 'completed', 'cancelled'], true)) {
+                require_once __DIR__ . '/crm_common.php';
+                if (crmHasTables($pdo) && !crmIsTenantSuspended()) {
+                    $crmSt = crmGetSettings($pdo, false);
+                    if (($crmSt['crm_tier'] ?? 'off') !== 'off' && ($crmSt['mode'] ?? 'off') !== 'off') {
+                        $ordIdStr = strval($o['id']);
+                        $isCreditOrder = ($newStatus === 'completed' && in_array($ordPayStatus, ['credit_unpaid', 'credit_partial'], true) && !empty($ordCreditAccId));
+                        if ($isCreditOrder && function_exists('creditsGetConfig')) {
+                            $creditCfg = creditsGetConfig($pdo);
+                            if (!empty($creditCfg['notify_on_credit_created'])) {
+                                creditsEnqueueCrmJob($pdo, [
+                                    'kind'      => 'credit_originated',
+                                    'credit_id' => $ordCreditAccId,
+                                    'order_id'  => $ordIdStr,
+                                ], 1, "cred_orig:{$ordCreditAccId}");
+                            }
+                        } else {
+                            $enqueued = crmEnqueueJob(
+                                $pdo,
+                                'order_notify',
+                                [
+                                    'order_id'   => $ordIdStr,
+                                    'old_status' => $oldStatus,
+                                    'new_status' => $newStatus,
+                                    'branch_id'  => $activeBranchId,
+                                ],
+                                1,
+                                null,
+                                "order:{$ordIdStr}:{$newStatus}"
+                            );
+                            if (
+                                $enqueued
+                                && $newStatus === 'pending'
+                                && crmIsAutoCheckoutActive($pdo, $crmSt)
+                                && crmNormalizePhone($o['customerPhone'] ?? '') !== ''
+                            ) {
+                                $crmAutoSent = true;
+                            }
+                        }
+
+                        // Alerta de stock bajo al dueño si la venta recién completada bajó algún producto a <= min_stock
+                        if ($newStatus === 'completed' && !empty($stockAfterMap) && !empty($crmSt['owner_whatsapp'])) {
+                            require_once __DIR__ . '/crm_notify.php';
+                            $notifyCfg = crmGetNotifyConfig($pdo);
+                            if (!empty($notifyCfg['low_stock_owner_alert'])) {
+                                $soldItems = safeJsonDecode($itemsJson);
+                                $checkedProdIds = [];
+                                $stLow = $pdo->prepare("SELECT `title`, `code`, `track_stock`, `min_stock` FROM `products` WHERE `id` = ? LIMIT 1");
+                                foreach ($soldItems as $sIt) {
+                                    $pid = strval($sIt['productId'] ?? '');
+                                    if ($pid === '' || isset($checkedProdIds[$pid]) || str_starts_with($pid, 'manual-') || str_starts_with($pid, 'custom')) {
+                                        continue;
+                                    }
+                                    $checkedProdIds[$pid] = true;
+                                    if (!array_key_exists($pid, $stockAfterMap)) continue;
+                                    $stLow->execute([$pid]);
+                                    $pRow = $stLow->fetch(PDO::FETCH_ASSOC);
+                                    if ($pRow && !empty($pRow['track_stock'])) {
+                                        $minLim = max(0, intval($pRow['min_stock'] ?? 5));
+                                        $remStk = intval($stockAfterMap[$pid]);
+                                        if ($remStk <= $minLim) {
+                                            crmEnqueueJob(
+                                                $pdo,
+                                                'owner_report',
+                                                [
+                                                    'kind'          => 'low_stock',
+                                                    'product_id'    => $pid,
+                                                    'product_title' => (string)$pRow['title'],
+                                                    'product_code'  => (string)($pRow['code'] ?? ''),
+                                                    'branch_id'     => $activeBranchId,
+                                                    'stock_after'   => $remStk,
+                                                    'min_stock'     => $minLim,
+                                                    'reason'        => 'Venta #' . strtoupper(substr($ordIdStr, 0, 8)),
+                                                ],
+                                                3,
+                                                null,
+                                                "lowstk:{$pid}:{$activeBranchId}:" . date('Y-m-d')
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (\Throwable $crmHookErr) {
+            error_log('[ARA CRM Order Hook] ' . $crmHookErr->getMessage());
+        }
+
         jsonResponse([
             'status' => 'success',
+            'order_id' => strval($o['id']),
             'date' => $orderDate,
             'stock_deducted' => $isDeducted,
-            'stockAfter' => $stockAfterMap
+            'stockAfter' => $stockAfterMap,
+            'crm_auto_sent' => $crmAutoSent,
+            'credit' => $creditMeta,
         ]);
     } catch (Exception $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
@@ -998,8 +1111,8 @@ function handleSaveSettings($pdo, $input)
     } catch (\Throwable $e) {}
 
     foreach ($input as $k => $v) {
-        // Bloquear sobrescritura de secretos de servidor
-        if ($k === 'app_secret') continue;
+        // Bloquear sobrescritura de secretos de servidor, configuración interna CRM y switches de módulos gestionados por Super-Admin
+        if (in_array($k, ['app_secret', 'plugin_crm_enabled', 'crm_notify_config', 'crm_last_daily_report'], true)) continue;
 
         // Proteger contraseñas legacy contra vaciado accidental
         if (in_array($k, ['adminPassword', 'sellerPassword', 'masterPassword']) && (empty($v) || trim(strval($v)) === '')) {
@@ -1037,6 +1150,10 @@ function handleSaveSettings($pdo, $input)
 function syncPhysicalManifestFiles($pdo)
 {
     try {
+        if (defined('ARA_IS_SHARED_CORE') && ARA_IS_SHARED_CORE) {
+            // En arquitectura de núcleo compartido /manifest.json se sirve dinámicamente vía manifest.json.php
+            return;
+        }
         $stmt = $pdo->query("SELECT `setting_key`, `setting_value` FROM `settings` WHERE `setting_key` IN ('storeName', 'seoTitle', 'seoDescription', 'appIconUrl', 'logoUrl', 'primaryColor')");
         $s = [];
         while ($row = $stmt->fetch(\PDO::FETCH_ASSOC)) {
@@ -1116,6 +1233,10 @@ function handleDelete($pdo, $table, $idField, $idValue)
         }
     }
 
+    if ($idValue === null || $idValue === '') {
+        jsonResponse(['error' => 'Identificador del registro requerido para eliminar.'], 400);
+    }
+
     // Validación previa para sedes: No permitir eliminar sedes con inventario activo ni la Sede 1
     if ($table === 'branches') {
         if (intval($idValue) === 1) {
@@ -1151,11 +1272,30 @@ function handleDelete($pdo, $table, $idField, $idValue)
 
     $pdo->beginTransaction();
     try {
-        // Si se elimina una orden que ya había descontado inventario, restituir stock
+        // Si se elimina una orden que ya había descontado inventario, restituir stock y conciliar crédito
         if ($table === 'orders') {
-            $stmtOrd = $pdo->prepare("SELECT branch_id, items, stock_deducted, status FROM `orders` WHERE `$idField` = ?");
+            $stmtOrd = $pdo->prepare("SELECT branch_id, items, stock_deducted, status, credit_account_id FROM `orders` WHERE `$idField` = ?");
             $stmtOrd->execute([$idValue]);
             $order = $stmtOrd->fetch(PDO::FETCH_ASSOC);
+
+            if ($order && !empty($order['credit_account_id']) && is_file(__DIR__ . '/credits_ledger.php')) {
+                require_once __DIR__ . '/credits_ledger.php';
+                if (creditsHasTables($pdo)) {
+                    $stCr = $pdo->prepare("SELECT * FROM `credit_accounts` WHERE `id` = ? LIMIT 1 FOR UPDATE");
+                    $stCr->execute([$order['credit_account_id']]);
+                    $acc = $stCr->fetch(PDO::FETCH_ASSOC);
+                    if ($acc && $acc['status'] !== 'cancelled') {
+                        if (floatval($acc['total_paid_usd'] ?? 0) > 0.009 && !creditsHasPerm($authUser, 'credits_manage')) {
+                            throw new Exception("Este pedido fiado tiene abonos registrados. Solo un administrador/supervisor de créditos puede eliminarlo.");
+                        }
+                        if (floatval($acc['balance_usd'] ?? 0) > 0.009) {
+                            $pdo->prepare("INSERT INTO `credit_ledger` (`id`, `credit_id`, `customer_phone`, `phone_canon10`, `branch_id`, `entry_type`, `direction`, `amount_usd`, `balance_after_usd`, `wallet_after_usd`, `currency_paid`, `created_by_id`, `created_by_name`, `notes`, `created_at`) VALUES (?, ?, ?, ?, ?, 'credit_note', 'credit', ?, 0, 0, 'USD', ?, ?, ?, ?)")
+                                ->execute(['cld_' . generateUniqueId(), $acc['id'], $acc['customer_phone'], $acc['phone_canon10'], intval($order['branch_id'] ?: 1), floatval($acc['balance_usd']), $authUser['id'] ?? 'system', $authUser['name'] ?? 'Admin', 'Anulación por eliminación de pedido #' . $idValue, intval(microtime(true) * 1000)]);
+                        }
+                        $pdo->prepare("UPDATE `credit_accounts` SET `status` = 'cancelled', `balance_usd` = 0 WHERE `id` = ?")->execute([$acc['id']]);
+                    }
+                }
+            }
 
             if ($order && intval($order['stock_deducted'] ?? 0) === 1) {
                 $branchId = intval($order['branch_id'] ?: 1);
@@ -1197,15 +1337,38 @@ function handleDelete($pdo, $table, $idField, $idValue)
             }
         }
 
+        // Proteger clientes con deudas activas o saldo a favor antes de eliminar
+        if ($table === 'customers' && is_file(__DIR__ . '/credits_ledger.php')) {
+            require_once __DIR__ . '/credits_ledger.php';
+            if (creditsHasTables($pdo)) {
+                $canonDel = creditsCanonicalPhone10($idValue);
+                if ($canonDel !== '') {
+                    $stOpenDel = $pdo->prepare("SELECT COALESCE(SUM(`balance_usd`), 0) FROM `credit_accounts` WHERE `phone_canon10` = ? AND `status` IN ('active','partial','overdue')");
+                    $stOpenDel->execute([$canonDel]);
+                    $openDebtDel = floatval($stOpenDel->fetchColumn() ?: 0);
+                    if ($openDebtDel > 0.009) {
+                        throw new Exception("No se puede eliminar este cliente: tiene un saldo pendiente por cobrar de $" . number_format($openDebtDel, 2) . ".");
+                    }
+                }
+                $stWalDel = $pdo->prepare("SELECT COALESCE(`wallet_balance_usd`, 0) FROM `customers` WHERE `phone` = ? LIMIT 1");
+                $stWalDel->execute([$idValue]);
+                $walDel = floatval($stWalDel->fetchColumn() ?: 0);
+                if ($walDel > 0.009) {
+                    throw new Exception("No se puede eliminar este cliente: tiene $" . number_format($walDel, 2) . " de saldo a favor registrado.");
+                }
+            }
+        }
+
         // Ejecutar borrado de la entidad principal
-        $pdo->prepare("DELETE FROM `$table` WHERE `$idField` = ?")->execute([$idValue]);
+        $stmtDel = $pdo->prepare("DELETE FROM `$table` WHERE `$idField` = ?");
+        $stmtDel->execute([$idValue]);
+        $deletedRows = $stmtDel->rowCount();
 
         // Limpieza en cascada manual si es producto (incluye sus variantes, preservando Kardex en product_movements)
         if ($table === 'products') {
-            foreach ($variantIdsToDelete as $vId) {
-                $pdo->prepare("DELETE FROM `inventory` WHERE product_id = ?")->execute([$vId]);
-            }
-            $pdo->prepare("DELETE FROM `inventory` WHERE product_id = ?")->execute([$idValue]);
+            $allInvIds = array_values(array_unique(array_merge([strval($idValue)], $variantIdsToDelete)));
+            $phInv = implode(',', array_fill(0, count($allInvIds), '?'));
+            $pdo->prepare("DELETE FROM `inventory` WHERE product_id IN ($phInv)")->execute($allInvIds);
         }
 
         // Limpieza en cascada si se elimina una sede
@@ -1214,7 +1377,7 @@ function handleDelete($pdo, $table, $idField, $idValue)
         }
 
         $pdo->commit();
-        jsonResponse(['status' => 'success']);
+        jsonResponse(['status' => 'success', 'deleted' => $deletedRows]);
     } catch (\Throwable $e) {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
@@ -1244,9 +1407,21 @@ function handleReset($pdo, $input)
         if (in_array('orders', $opts)) {
             $pdo->exec("DELETE FROM `orders`");
             $pdo->exec("DELETE FROM `product_movements`");
+            try {
+                $pdo->exec("DELETE FROM `credit_dunning_log`");
+                $pdo->exec("DELETE FROM `credit_ledger`");
+                $pdo->exec("DELETE FROM `credit_installments`");
+                $pdo->exec("DELETE FROM `credit_accounts`");
+            } catch (Exception $e) {}
         }
         if (in_array('customers', $opts)) {
             $pdo->exec("DELETE FROM `customers`");
+            try {
+                $pdo->exec("DELETE FROM `credit_dunning_log`");
+                $pdo->exec("DELETE FROM `credit_ledger`");
+                $pdo->exec("DELETE FROM `credit_installments`");
+                $pdo->exec("DELETE FROM `credit_accounts`");
+            } catch (Exception $e) {}
         }
         if (in_array('categories', $opts)) {
             $pdo->exec("DELETE FROM `categories`");

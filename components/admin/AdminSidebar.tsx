@@ -3,10 +3,11 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
     LayoutDashboard, ShoppingCart, Users, Megaphone, Settings,
     LogOut, Store, Calculator, UserCog, Box, Wallet, ChevronDown, Check, X,
-    ChevronRight, ChevronLeft, BarChart3, Sparkles
+    ChevronRight, ChevronLeft, BarChart3, BookOpen
 } from 'lucide-react';
 import { NavButton } from './Shared';
 import { CURRENT_SYSTEM_VERSION } from '../../data/versionUpdates';
+import { isCreditsPluginEnabled } from '../../plugins/credits';
 
 interface AdminSidebarProps {
     activeTab: string;
@@ -23,6 +24,9 @@ interface AdminSidebarProps {
     isMobileOpen: boolean;
     setIsMobileOpen: (open: boolean) => void;
     onOpenVersionUpdates?: () => void;
+    crmUnreadCount?: number;
+    crmTier?: string;
+    creditsAlertCount?: number;
 }
 
 export const AdminSidebar: React.FC<AdminSidebarProps> = ({
@@ -39,7 +43,10 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     logout,
     isMobileOpen,
     setIsMobileOpen,
-    onOpenVersionUpdates
+    onOpenVersionUpdates,
+    crmUnreadCount = 0,
+    crmTier = 'off',
+    creditsAlertCount = 0
 }) => {
     const navigate = useNavigate();
 
@@ -287,7 +294,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                     )}
 
                     {/* VENTAS Y FINANZAS */}
-                    {(hasPermission('orders') || hasPermission('transactions')) && (
+                    {(hasPermission('orders') || hasPermission('transactions') || (isCreditsPluginEnabled(settings) && hasPermission('credits'))) && (
                         <div className="space-y-1">
                             {isNavExpanded ? (
                                 <p className="px-3 pt-2 text-[10px] font-black text-gray-500/90 dark:text-gray-400 uppercase tracking-widest">Ventas y Finanzas</p>
@@ -313,6 +320,16 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                                     collapsed={!isNavExpanded}
                                 />
                             )}
+                            {isCreditsPluginEnabled(settings) && hasPermission('credits') && (
+                                <NavButton
+                                    active={activeTab === 'credits'}
+                                    onClick={() => handleTabClick('credits')}
+                                    icon={<BookOpen size={19} />}
+                                    label="Créditos"
+                                    badge={creditsAlertCount > 0 ? creditsAlertCount : undefined}
+                                    collapsed={!isNavExpanded}
+                                />
+                            )}
                         </div>
                     )}
 
@@ -329,7 +346,8 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                                     active={activeTab === 'customers'}
                                     onClick={() => handleTabClick('customers')}
                                     icon={<Users size={19} />}
-                                    label="Clientes"
+                                    label={crmTier !== 'off' ? 'CRM & Clientes' : 'Clientes'}
+                                    badge={crmTier !== 'off' && crmUnreadCount > 0 ? crmUnreadCount : undefined}
                                     collapsed={!isNavExpanded}
                                 />
                             )}
@@ -431,7 +449,6 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                                     className="group font-mono bg-gray-50 dark:bg-zinc-800 hover:bg-ios-blue hover:text-white text-ios-blue px-2.5 py-0.5 rounded-full font-bold transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-xs border border-gray-200/80 dark:border-white/10"
                                 >
                                     <span>v{CURRENT_SYSTEM_VERSION}</span>
-                                    <Sparkles size={11} className="text-amber-500 group-hover:text-amber-200 animate-pulse" />
                                 </button>
                             </>
                         ) : (

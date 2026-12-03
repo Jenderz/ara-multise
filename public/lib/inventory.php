@@ -136,6 +136,84 @@ function handleAdjustStock($pdo, $input, $branchId)
             ->execute([generateUniqueId(), $targetProdId, $targetBid, $p['userId'] ?? 'system', $p['userName'] ?? 'Sistema', $movType, $loggedAmount, $after, $refStr, time() * 1000]);
 
         $pdo->commit();
+        // Hooks asíncronos CRM: avisos de lista de espera (reposición) y alertas de merma al dueño
+        try {
+            require_once __DIR__ . '/crm_common.php';
+            if (crmHasTables($pdo) && !crmIsTenantSuspended()) {
+                $crmSt = crmGetSettings($pdo, false);
+                if (($crmSt['crm_tier'] ?? 'off') !== 'off' && ($crmSt['mode'] ?? 'off') !== 'off') {
+                    if ($after > 0 && (in_array($reqType, ['entry', 'transfer_in', 'return'], true) || ($reqType === 'adjustment' && isset($diff) && $diff > 0))) {
+                        $bucket = intval(floor(time() / 60));
+                        crmEnqueueJob(
+                            $pdo,
+                            'waitlist_notify',
+                            [
+                                'product_id' => $parentId ?: $targetProdId,
+                                'variant_id' => $parentId ? $targetProdId : null,
+                                'branch_id'  => $targetBid,
+                                'stock'      => $after,
+                            ],
+                            2,
+                            null,
+                            "waitlist:{$targetProdId}:{$bucket}"
+                        );
+                    } elseif (in_array($reqType, ['shrinkage', 'damage'], true)) {
+                        crmEnqueueJob(
+                            $pdo,
+                            'owner_report',
+                            [
+                                'kind'        => 'shrinkage',
+                                'product_id'  => $targetProdId,
+                                'branch_id'   => $targetBid,
+                                'type'        => $reqType,
+                                'amount'      => $loggedAmount,
+                                'stock_after' => $after,
+                                'reference'   => $refStr,
+                                'user_name'   => $p['userName'] ?? ($authUser['name'] ?? 'Sistema'),
+                            ],
+                            1,
+                            null,
+                            null
+                        );
+                    } elseif (!empty($crmSt['owner_whatsapp']) && (in_array($reqType, ['exit', 'sale', 'transfer_out'], true) || ($reqType === 'adjustment' && isset($diff) && $diff < 0))) {
+                        require_once __DIR__ . '/crm_notify.php';
+                        $notifyCfg = crmGetNotifyConfig($pdo);
+                        if (!empty($notifyCfg['low_stock_owner_alert'])) {
+                            $checkProdId = $parentId ?: $targetProdId;
+                            $stMin = $pdo->prepare("SELECT `title`, `code`, `track_stock`, `min_stock` FROM `products` WHERE `id` = ? LIMIT 1");
+                            $stMin->execute([$checkProdId]);
+                            $pMin = $stMin->fetch(PDO::FETCH_ASSOC);
+                            if ($pMin && !empty($pMin['track_stock'])) {
+                                $minLimit = max(0, intval($pMin['min_stock'] ?? 5));
+                                $stockCheckVal = ($parentId && isset($consolidatedStock)) ? intval($consolidatedStock) : intval($after);
+                                if ($stockCheckVal <= $minLimit) {
+                                    crmEnqueueJob(
+                                        $pdo,
+                                        'owner_report',
+                                        [
+                                            'kind'          => 'low_stock',
+                                            'product_id'    => $checkProdId,
+                                            'product_title' => (string)$pMin['title'],
+                                            'product_code'  => (string)($pMin['code'] ?? ''),
+                                            'branch_id'     => $targetBid,
+                                            'stock_after'   => $stockCheckVal,
+                                            'min_stock'     => $minLimit,
+                                            'reason'        => $refStr,
+                                        ],
+                                        2,
+                                        null,
+                                        "lowstk:{$checkProdId}:{$targetBid}:" . date('Y-m-d')
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (\Throwable $crmInvErr) {
+            error_log('[ARA CRM Inventory Hook] ' . $crmInvErr->getMessage());
+        }
+
         jsonResponse(['status' => 'success', 'stock' => $after]);
     } catch (Exception $e) {
         if ($pdo->inTransaction()) {

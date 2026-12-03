@@ -6,7 +6,7 @@ import { StatCard, CustomTooltip, PIE_COLORS } from './SharedStatsComponents';
 import { 
     Trophy, Award, DollarSign, Wallet, ShoppingBag, TrendingUp, 
     User, Search, Download, ChevronRight, X, MapPin, 
-    Sparkles, Percent, Monitor, Briefcase, CheckCircle2, Store
+    Percent, Monitor, Briefcase, CheckCircle2, Store
 } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, PieChart, Pie, Cell } from 'recharts';
 import { now as serverNow, startOfBusinessDay } from '../../../utils/serverClock';
@@ -564,7 +564,7 @@ export const SellersAnalytics: React.FC<SellersAnalyticsProps> = ({ orders }) =>
                             <span>{activeCategory === 'advisors' ? 'Mejor Asesor del Período' : 'Caja con Mayor Facturación'}</span>
                         </div>
                         <div className="inline-flex items-center gap-1.5 px-3 py-1 sm:px-3.5 sm:py-1.5 rounded-full bg-black/25 backdrop-blur-md text-amber-200 text-xs font-black border border-white/15 shadow-sm">
-                            <Sparkles size={14} className="text-yellow-300 shrink-0" />
+                            <Award size={14} className="text-yellow-300 shrink-0" />
                             <span>{activeCategory === 'advisors' ? '1º LUGAR EN VENTAS ASISTIDAS' : '1º LUGAR EN FACTURACIÓN'}</span>
                         </div>
                     </div>

@@ -1,10 +1,13 @@
 
 import React, { useState, useEffect } from 'react';
-import { Product } from '../../../types';
+import { Customer, Product } from '../../../types';
 import { Button } from '../../UIComponents';
-import { X, CheckCircle2, DollarSign, Store, Globe, Check, AlertCircle, MapPin, Package } from 'lucide-react';
+import { X, CheckCircle2, DollarSign, Store, Globe, Check, AlertCircle, MapPin, Package, Wallet } from 'lucide-react';
 import { DEFAULT_IMAGE } from '../../../config';
 import { useStore } from '../../../context/StoreContext';
+import { usePOS } from '../../../context/POSContext';
+import { api } from '../../../services/api';
+import { isCreditsPluginEnabled } from '../../../plugins/credits';
 
 // --- MODAL SELECCIÓN DE VARIANTE ---
 export const VariantSelectorModal = ({ product, isOpen, onClose, onConfirm }: { product: Product | null, isOpen: boolean, onClose: () => void, onConfirm: (p: Product, options: Record<string, string>, price: number, sku: string, image: string, variantId?: string) => void }) => {
@@ -351,20 +354,45 @@ export const VariantSelectorModal = ({ product, isOpen, onClose, onConfirm }: { 
 // --- MODAL DE CONFIRMACIÓN DE COBRO ---
 export const CheckoutModal = ({ isOpen, onClose, onConfirm, total, cart, customerName }: any) => {
     const { activeExchangeRate, activeCurrencySymbol, settings } = useStore();
+    const { checkoutDetails } = usePOS();
     const [receivedAmount, setReceivedAmount] = useState<string>('');
+    const [saveChangeToWallet, setSaveChangeToWallet] = useState(false);
     const [isProcessing, setIsProcessing] = useState(false);
 
     if (!isOpen) return null;
 
     const received = parseFloat(receivedAmount) || 0;
-    const change = received - total;
-    const totalBs = total * activeExchangeRate;
+    const netToPay = Math.max(0, Number((total - Number(checkoutDetails?.walletUsedUsd || 0)).toFixed(2)));
+    const change = received - netToPay;
+    const totalBs = netToPay * activeExchangeRate;
+    const creditsOn = isCreditsPluginEnabled(settings);
+    const custPhone = String(checkoutDetails?.phone || '');
+    const canSaveWallet = creditsOn && change > 0.01 && custPhone.replace(/\D+/g, '').length >= 7;
 
     const handleConfirm = async () => {
         setIsProcessing(true);
-        await onConfirm();
-        setIsProcessing(false);
-        onClose();
+        try {
+            await onConfirm();
+            if (canSaveWallet && saveChangeToWallet) {
+                try {
+                    await api.creditsAddWallet({
+                        customer_phone: custPhone,
+                        customer_name: customerName || checkoutDetails?.name || 'Cliente',
+                        amount_usd: Number(change.toFixed(2)),
+                        notes: 'Vuelto guardado en caja POS como Saldo a Favor',
+                        payment_method: 'Vuelto en Caja',
+                    });
+                    window.dispatchEvent(new CustomEvent('ara:credits_updated'));
+                } catch (e) {
+                    console.error('Error guardando vuelto en Saldo a Favor:', e);
+                }
+            }
+        } finally {
+            setIsProcessing(false);
+            setSaveChangeToWallet(false);
+            setReceivedAmount('');
+            onClose();
+        }
     };
 
     return (
@@ -394,38 +422,67 @@ export const CheckoutModal = ({ isOpen, onClose, onConfirm, total, cart, custome
                     <div className="flex justify-between items-end">
                         <span className="text-lg font-bold text-gray-600 dark:text-gray-300">Total a Cobrar:</span>
                         <div className="text-right">
-                            <p className="text-3xl font-black text-ios-blue">{activeCurrencySymbol}{total.toFixed(2)}</p>
+                            <p className="text-3xl font-black text-ios-blue">{activeCurrencySymbol}{netToPay.toFixed(2)}</p>
+                            {Number(checkoutDetails?.walletUsedUsd || 0) > 0.009 && (
+                                <p className="text-[11px] font-bold text-indigo-600">Incluye -{activeCurrencySymbol}{Number(checkoutDetails.walletUsedUsd).toFixed(2)} Saldo a Favor</p>
+                            )}
                             <p className="text-sm text-gray-500 font-medium">({settings.currencyRateMode === 'paralelo' ? 'P' : settings.currencyRateMode === 'euro_bcv' ? 'EUR' : 'BCV'}) {totalBs.toLocaleString('es-VE', { minimumFractionDigits: 2 })} Bs</p>
                         </div>
                     </div>
                 </div>
 
-                <div className="space-y-2">
-                    <label className="text-xs font-bold text-gray-500 uppercase ml-1">Dinero Recibido ($ USD o Equivalente)</label>
-                    <div className="relative">
-                        <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
-                        <input
-                            type="number"
-                            autoFocus
-                            className="w-full bg-gray-100 dark:bg-black/20 rounded-2xl pl-10 pr-4 py-3 text-lg font-bold outline-none border-2 border-transparent focus:border-ios-blue transition-all dark:text-white"
-                            placeholder="Monto recibido..."
-                            value={receivedAmount}
-                            onChange={(e) => setReceivedAmount(e.target.value)}
-                        />
+                {netToPay <= 0.009 ? (
+                    <div className="p-4 rounded-2xl bg-gray-50 dark:bg-white/5 border border-gray-200 dark:border-white/10 flex items-center justify-between">
+                        <span className="text-xs font-bold text-gray-600 dark:text-gray-300 flex items-center gap-2">
+                            <Wallet size={15} className="text-ios-blue" /> Cubierto con saldo a favor
+                        </span>
+                        <span className="text-xs font-black text-emerald-600 dark:text-emerald-400">Listo para registrar</span>
                     </div>
-                </div>
+                ) : (
+                    <>
+                        <div className="space-y-2">
+                            <label className="text-xs font-bold text-gray-500 uppercase ml-1">Dinero Recibido ($ USD o Equivalente)</label>
+                            <div className="relative">
+                                <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+                                <input
+                                    type="number"
+                                    autoFocus
+                                    className="w-full bg-gray-100 dark:bg-black/20 rounded-2xl pl-10 pr-4 py-3 text-lg font-bold outline-none border-2 border-transparent focus:border-ios-blue transition-all dark:text-white"
+                                    placeholder="Monto recibido..."
+                                    value={receivedAmount}
+                                    onChange={(e) => setReceivedAmount(e.target.value)}
+                                />
+                            </div>
+                        </div>
 
-                {received > 0 && (
-                    <div className={`p-4 rounded-2xl flex justify-between items-center ${change >= 0 ? 'bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-300' : 'bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300'}`}>
-                        <span className="font-bold text-sm uppercase">{change >= 0 ? 'Su Cambio:' : 'Falta:'}</span>
-                        <span className="text-2xl font-black">{activeCurrencySymbol}{Math.abs(change).toFixed(2)}</span>
-                    </div>
+                        {received > 0 && (
+                            <div className="space-y-2">
+                                <div className={`p-4 rounded-2xl flex justify-between items-center ${change >= 0 ? 'bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-300' : 'bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300'}`}>
+                                    <span className="font-bold text-sm uppercase">{change >= 0 ? 'Su Cambio:' : 'Falta:'}</span>
+                                    <span className="text-2xl font-black">{activeCurrencySymbol}{Math.abs(change).toFixed(2)}</span>
+                                </div>
+                                {canSaveWallet && (
+                                    <label className="flex items-center justify-between gap-2 p-3 rounded-2xl bg-gray-50 dark:bg-white/5 border border-gray-200 dark:border-white/10 cursor-pointer select-none">
+                                        <span className="text-xs font-semibold text-gray-700 dark:text-gray-200 flex items-center gap-2">
+                                            <Wallet size={14} className="text-ios-blue shrink-0" /> Guardar vuelto ({activeCurrencySymbol}{change.toFixed(2)}) como saldo a favor
+                                        </span>
+                                        <input
+                                            type="checkbox"
+                                            checked={saveChangeToWallet}
+                                            onChange={e => setSaveChangeToWallet(e.target.checked)}
+                                            className="rounded accent-ios-blue"
+                                        />
+                                    </label>
+                                )}
+                            </div>
+                        )}
+                    </>
                 )}
 
                 <Button
                     onClick={handleConfirm}
                     loading={isProcessing}
-                    disabled={received > 0 && change < -0.01}
+                    disabled={netToPay > 0.009 && received > 0 && change < -0.01}
                     className="w-full py-4 text-lg font-black bg-green-500 hover:bg-green-600 shadow-xl shadow-green-500/30 rounded-2xl"
                 >
                     <CheckCircle2 size={24} className="mr-2" strokeWidth={3} /> Procesar Venta

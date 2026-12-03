@@ -1,9 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Customer, Order } from '../../../types';
-import { X, User, Phone, MapPin, Calendar, Clock, DollarSign, ExternalLink, ShoppingBag, History, CreditCard, Copy, Check, MessageCircle, FileText, Star, Mail } from 'lucide-react';
+import { X, User, Phone, MapPin, Calendar, Clock, DollarSign, ExternalLink, ShoppingBag, History, CreditCard, Copy, Check, MessageCircle, FileText, Star, Mail, BookOpen, Wallet, Plus } from 'lucide-react';
 import { LazyImage } from '../../UIComponents';
 import { DEFAULT_IMAGE } from '../../../config';
 import { extractCedula, formatCedulaDisplay } from '../../../utils/customerUtils';
+import { useStore } from '../../../context/StoreContext';
+import { api } from '../../../services/api';
+import { CREDIT_STATUS_META, CreditAccount, ManualCreditModal, QuickPaymentModal, fmtUsd, hasCreditPerm, isCreditsPluginEnabled } from '../../../plugins/credits';
 
 interface CustomerDetailModalProps {
     customer: Customer;
@@ -12,8 +15,43 @@ interface CustomerDetailModalProps {
 }
 
 export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({ customer, orders, onClose }) => {
-    const [activeTab, setActiveTab] = useState<'history' | 'top_products' | 'notes'>('history');
+    const { settings, currentUser } = useStore();
+    const creditsOn = isCreditsPluginEnabled(settings) && hasCreditPerm(currentUser, 'credits_view');
+    const canCollect = hasCreditPerm(currentUser, 'credits_collect');
+    const canIssue = hasCreditPerm(currentUser, 'credits_issue');
+
+    const [activeTab, setActiveTab] = useState<'history' | 'top_products' | 'notes' | 'credits'>('history');
     const [copiedCedula, setCopiedCedula] = useState(false);
+    const [creditLoading, setCreditLoading] = useState(false);
+    const [creditAccounts, setCreditAccounts] = useState<CreditAccount[]>([]);
+    const [creditDebtUsd, setCreditDebtUsd] = useState<number>(Number(customer.creditBalanceUsd || 0));
+    const [creditWalletUsd, setCreditWalletUsd] = useState<number>(Number(customer.walletBalanceUsd || 0));
+    const [showPayModal, setShowPayModal] = useState(false);
+    const [showManualModal, setShowManualModal] = useState(false);
+
+    const loadCustomerCredits = async () => {
+        if (!creditsOn || !customer.phone) return;
+        setCreditLoading(true);
+        try {
+            const res = await api.creditsGetCustomerLedger(customer.phone);
+            if (res?.ok) {
+                setCreditAccounts(res.accounts || []);
+                setCreditDebtUsd(Number(res.balance_usd || 0));
+                if (res.customer?.walletBalanceUsd !== undefined) {
+                    setCreditWalletUsd(Number(res.customer.walletBalanceUsd || 0));
+                }
+            }
+        } catch {
+        } finally {
+            setCreditLoading(false);
+        }
+    };
+
+    useEffect(() => {
+        if (activeTab === 'credits' && creditsOn) {
+            loadCustomerCredits();
+        }
+    }, [activeTab, creditsOn, customer.phone]);
 
     const resolvedCedula = useMemo(() => {
         return extractCedula(customer.cedula, customer.address);
@@ -186,6 +224,24 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({ custom
                             <FileText size={14} /> Notas Internas
                         </button>
                     )}
+                    {creditsOn && (
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab('credits')}
+                            className={`pb-2.5 px-3 text-xs font-bold border-b-2 flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                                activeTab === 'credits'
+                                    ? 'border-amber-500 text-amber-600 dark:text-amber-400'
+                                    : 'border-transparent text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
+                            }`}
+                        >
+                            <BookOpen size={14} /> Libreta / Fiado
+                            {creditDebtUsd > 0.009 && (
+                                <span className="px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300 text-[10px] font-black">
+                                    {fmtUsd(creditDebtUsd)}
+                                </span>
+                            )}
+                        </button>
+                    )}
                 </div>
 
                 {/* Contenido de Pestaña */}
@@ -294,8 +350,88 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({ custom
                             </p>
                         </div>
                     )}
+
+                    {activeTab === 'credits' && creditsOn && (
+                        <div className="space-y-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-2xl bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5">
+                                <div className="flex items-center gap-5 text-xs tabular-nums">
+                                    <div>
+                                        <span className="text-gray-400 block text-[10px] uppercase font-bold">Pendiente</span>
+                                        <strong className={`text-lg font-black ${creditDebtUsd > 0.009 ? 'text-rose-600 dark:text-rose-400' : 'text-gray-900 dark:text-white'}`}>{fmtUsd(creditDebtUsd)}</strong>
+                                    </div>
+                                    <div>
+                                        <span className="text-gray-400 block text-[10px] uppercase font-bold">Saldo a favor</span>
+                                        <strong className="text-lg font-black text-ios-blue">{fmtUsd(creditWalletUsd)}</strong>
+                                    </div>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    {canIssue && (
+                                        <button type="button" onClick={() => setShowManualModal(true)} className="px-3 py-1.5 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-black text-xs font-bold flex items-center gap-1">
+                                            <Plus size={13} /> Nuevo fiado
+                                        </button>
+                                    )}
+                                    {canCollect && creditDebtUsd > 0.009 && (
+                                        <button type="button" onClick={() => setShowPayModal(true)} className="px-3 py-1.5 rounded-xl bg-ios-blue hover:brightness-110 text-white text-xs font-bold flex items-center gap-1">
+                                            <DollarSign size={13} /> Abonar
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+
+                            {creditLoading ? (
+                                <p className="text-center text-xs text-gray-400 py-8">Cargando cuentas...</p>
+                            ) : creditAccounts.length === 0 ? (
+                                <p className="text-center text-xs text-gray-400 py-8">Este cliente no tiene cuentas fiadas registradas.</p>
+                            ) : (
+                                <div className="space-y-2.5">
+                                    {creditAccounts.map(acc => {
+                                        const meta = CREDIT_STATUS_META[acc.status] || CREDIT_STATUS_META.active;
+                                        return (
+                                            <div key={acc.id} className="p-3 rounded-xl border border-gray-100 dark:border-white/10 flex justify-between items-center text-xs">
+                                                <div>
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="font-mono font-bold dark:text-white">{acc.code}</span>
+                                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${meta.badgeClass}`}>{meta.label}</span>
+                                                    </div>
+                                                    <div className="text-[11px] text-gray-400 mt-0.5">
+                                                        {new Date(Number(acc.issued_at)).toLocaleDateString('es-VE')}
+                                                        {acc.due_at ? ` · Vence ${new Date(Number(acc.due_at)).toLocaleDateString('es-VE')}` : ''}
+                                                    </div>
+                                                </div>
+                                                <div className="text-right">
+                                                    <div className="font-black text-sm dark:text-white">{fmtUsd(acc.balance_usd)}</div>
+                                                    <div className="text-[10px] text-gray-400">de {fmtUsd(acc.principal_usd)}</div>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+                    )}
                 </div>
             </div>
+
+            {creditsOn && (
+                <>
+                    <QuickPaymentModal
+                        isOpen={showPayModal}
+                        onClose={() => setShowPayModal(false)}
+                        customerPhone={customer.phone}
+                        customerName={customer.name}
+                        openDebtUsd={creditDebtUsd}
+                        accounts={creditAccounts}
+                        onSuccess={() => loadCustomerCredits()}
+                    />
+                    <ManualCreditModal
+                        isOpen={showManualModal}
+                        onClose={() => setShowManualModal(false)}
+                        defaultPhone={customer.phone}
+                        defaultName={customer.name}
+                        onSuccess={() => loadCustomerCredits()}
+                    />
+                </>
+            )}
         </div>
     );
 };

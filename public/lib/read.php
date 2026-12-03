@@ -73,6 +73,8 @@ function handleGetAll($pdo, $branchId)
     unset($settings['adminPassword']);
     unset($settings['sellerPassword']);
     unset($settings['masterPassword']);
+    unset($settings['crm_notify_config']);
+    unset($settings['crm_last_daily_report']);
 
     if (!$isStaff) {
         // Visitantes públicos: no exponer lista de usuarios ni comisiones
@@ -188,7 +190,72 @@ function handleGetAll($pdo, $branchId)
         return $b;
     }, $pdo->query("SELECT * FROM `branches`")->fetchAll());
 
-    jsonResponse([
+    $settings['crm_auto_checkout'] = false;
+    try {
+        require_once __DIR__ . '/crm_common.php';
+        if (function_exists('crmIsAutoCheckoutActive')) {
+            $settings['crm_auto_checkout'] = crmIsAutoCheckoutActive($pdo);
+        }
+    } catch (\Throwable $e) {
+    }
+
+    $creditsSummary = null;
+    if ($isStaff && is_file(__DIR__ . '/credits_ledger.php')) {
+        try {
+            require_once __DIR__ . '/credits_ledger.php';
+            if (creditsHasTables($pdo) && creditsIsPluginEnabled($pdo)) {
+                creditsSyncOverdueStatuses($pdo);
+                $debtByCanon = [];
+                $stDebt = $pdo->query("
+                    SELECT `phone_canon10`,
+                           COALESCE(SUM(`balance_usd`), 0) AS bal,
+                           COALESCE(SUM(CASE WHEN `status` = 'overdue' THEN 1 ELSE 0 END), 0) AS ovd_cnt
+                    FROM `credit_accounts`
+                    WHERE `status` IN ('active', 'partial', 'overdue')
+                      AND `balance_usd` > 0.009
+                    GROUP BY `phone_canon10`
+                ");
+                foreach ($stDebt->fetchAll(PDO::FETCH_ASSOC) as $dr) {
+                    $debtByCanon[$dr['phone_canon10']] = [
+                        'bal' => round(floatval($dr['bal']), 2),
+                        'ovd' => intval($dr['ovd_cnt']),
+                    ];
+                }
+                foreach ($customers as &$custRow) {
+                    $c10 = creditsCanonicalPhone10($custRow['phone'] ?? '');
+                    if ($c10 !== '' && isset($debtByCanon[$c10])) {
+                        $custRow['creditBalanceUsd'] = $debtByCanon[$c10]['bal'];
+                        $custRow['creditOverdueCount'] = $debtByCanon[$c10]['ovd'];
+                    } else {
+                        $custRow['creditBalanceUsd'] = 0.0;
+                        $custRow['creditOverdueCount'] = 0;
+                    }
+                }
+                unset($custRow);
+
+                $overdueCount = 0;
+                $openDebtUsd = 0.0;
+                foreach ($debtByCanon as $info) {
+                    $openDebtUsd = round($openDebtUsd + $info['bal'], 2);
+                    $overdueCount += $info['ovd'];
+                }
+                $pendCaps = 0;
+                try {
+                    $pendCaps = intval($pdo->query("SELECT COUNT(*) FROM `crm_order_captures` WHERE `review_status` = 'pending_review' AND `credit_id` IS NOT NULL")->fetchColumn() ?: 0);
+                } catch (\Throwable $e) {
+                }
+                $creditsSummary = [
+                    'openDebtUsd'          => $openDebtUsd,
+                    'overdueCount'         => $overdueCount,
+                    'pendingCapturesCount' => $pendCaps,
+                    'config'               => creditsGetConfig($pdo),
+                ];
+            }
+        } catch (\Throwable $e) {
+        }
+    }
+
+    $respPayload = [
         'settings' => $settings,
         'categories' => $cats,
         'products' => $prods,
@@ -196,7 +263,12 @@ function handleGetAll($pdo, $branchId)
         'customers' => $customers,
         'coupons' => $coupons,
         'branches' => $branches
-    ]);
+    ];
+    if ($creditsSummary !== null) {
+        $respPayload['creditsSummary'] = $creditsSummary;
+    }
+
+    jsonResponse($respPayload);
 }
 
 function handleGetProducts($pdo, $branchId)
@@ -450,6 +522,27 @@ function handleGetCustomers($pdo)
     $stmt = $pdo->prepare("SELECT * FROM `customers` WHERE $where ORDER BY `last_order_date` DESC LIMIT $limit OFFSET $offset");
     $stmt->execute($params);
     $data = array_map('mapCustomer', $stmt->fetchAll());
+    $authUser = getAuthUser($pdo);
+    $isStaff = ($authUser && in_array($authUser['role'] ?? '', ['admin', 'master', 'seller', 'cashier']));
+    if ($isStaff && !empty($data) && is_file(__DIR__ . '/credits_ledger.php')) {
+        try {
+            require_once __DIR__ . '/credits_ledger.php';
+            if (creditsHasTables($pdo) && creditsIsPluginEnabled($pdo)) {
+                $stDebt = $pdo->query("SELECT `phone_canon10`, COALESCE(SUM(`balance_usd`), 0) AS bal, COALESCE(SUM(CASE WHEN `status` = 'overdue' THEN 1 ELSE 0 END), 0) AS ovd FROM `credit_accounts` WHERE `status` IN ('active', 'partial', 'overdue') AND `balance_usd` > 0.009 GROUP BY `phone_canon10`");
+                $dMap = [];
+                foreach ($stDebt->fetchAll(PDO::FETCH_ASSOC) as $dr) {
+                    $dMap[$dr['phone_canon10']] = ['bal' => round(floatval($dr['bal']), 2), 'ovd' => intval($dr['ovd'])];
+                }
+                foreach ($data as &$row) {
+                    $c10 = creditsCanonicalPhone10($row['phone'] ?? '');
+                    $row['creditBalanceUsd'] = $c10 !== '' && isset($dMap[$c10]) ? $dMap[$c10]['bal'] : 0.0;
+                    $row['creditOverdueCount'] = $c10 !== '' && isset($dMap[$c10]) ? $dMap[$c10]['ovd'] : 0;
+                }
+                unset($row);
+            }
+        } catch (\Throwable $e) {
+        }
+    }
     $cStmt = $pdo->prepare("SELECT COUNT(*) FROM `customers` WHERE $where");
     $cStmt->execute($params);
     jsonResponse(['data' => $data, 'pagination' => ['total' => (int)$cStmt->fetchColumn(), 'page' => $page, 'limit' => $limit]]);
@@ -478,6 +571,8 @@ function handleGetSettings($pdo)
     unset($settings['adminPassword']);
     unset($settings['sellerPassword']);
     unset($settings['masterPassword']);
+    unset($settings['crm_notify_config']);
+    unset($settings['crm_last_daily_report']);
 
     if (!$isStaff) {
         unset($settings['users']);
@@ -488,6 +583,15 @@ function handleGetSettings($pdo)
                 unset($u['password']);
             }
         }
+    }
+
+    $settings['crm_auto_checkout'] = false;
+    try {
+        require_once __DIR__ . '/crm_common.php';
+        if (function_exists('crmIsAutoCheckoutActive')) {
+            $settings['crm_auto_checkout'] = crmIsAutoCheckoutActive($pdo);
+        }
+    } catch (\Throwable $e) {
     }
 
     jsonResponse(['settings' => $settings]);

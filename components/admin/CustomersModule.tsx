@@ -13,7 +13,7 @@ import { CustomerEditModal } from './customers/CustomerEditModal';
 
 const ITEMS_PER_PAGE = 20;
 
-export const CustomersModule = ({ orders }: { orders: Order[] }) => {
+export const CustomersModule = ({ orders, onOpenCrmChat }: { orders: Order[]; onOpenCrmChat?: (c: Customer) => void }) => {
     const { deleteCustomer, updateCustomer, userRole } = useStore();
 
     // --- SERVER SIDE STATE ---
@@ -37,10 +37,10 @@ export const CustomersModule = ({ orders }: { orders: Order[] }) => {
         return () => clearTimeout(timer);
     }, [searchTerm, currentPage]);
 
-    const loadCustomers = async () => {
+    const loadCustomers = async (fresh = false) => {
         setLoading(true);
         try {
-            const res = await api.getCustomers(currentPage, ITEMS_PER_PAGE, searchTerm);
+            const res = await api.getCustomers(currentPage, ITEMS_PER_PAGE, searchTerm, fresh);
             if (res && res.data) {
                 setServerCustomers(res.data);
                 setTotalCustomers(res.pagination.total);
@@ -88,8 +88,12 @@ export const CustomersModule = ({ orders }: { orders: Order[] }) => {
     const handleDelete = async (e: React.MouseEvent, phone: string) => {
         e.stopPropagation();
         if (window.confirm('¿Eliminar cliente permanentemente? Esta acción no se puede deshacer.')) {
-            await deleteCustomer(phone);
-            loadCustomers();
+            try {
+                await deleteCustomer(phone);
+                await loadCustomers(true);
+            } catch (err: any) {
+                alert(err?.message || 'No se pudo eliminar el cliente.');
+            }
         }
     };
 
@@ -115,6 +119,10 @@ export const CustomersModule = ({ orders }: { orders: Order[] }) => {
 
     const handleWhatsApp = (e: React.MouseEvent, c: Customer) => {
         e.stopPropagation();
+        if (onOpenCrmChat) {
+            onOpenCrmChat(c);
+            return;
+        }
         const cleanPhone = String(c.phone || '').replace(/\D/g, '');
         const text = encodeURIComponent(`Hola ${c.name}, te escribimos de nuestro equipo de atención. ¿En qué podemos ayudarte hoy?`);
         window.open(`https://wa.me/${cleanPhone}?text=${text}`, '_blank');

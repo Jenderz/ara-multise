@@ -13,10 +13,10 @@ interface ProductContextType {
     addProduct: (product: Product) => Promise<any>;
     updateProduct: (product: Product) => Promise<any>;
     updateMultipleProducts: (products: Product[], onProgress?: (percent: number) => void) => Promise<void>;
-    deleteProduct: (id: string) => void;
+    deleteProduct: (id: string) => Promise<void>;
     addCategory: (category: Category) => Promise<void>;
-    updateCategory: (category: Category) => void;
-    deleteCategory: (id: string) => void;
+    updateCategory: (category: Category) => Promise<void>;
+    deleteCategory: (id: string) => Promise<void>;
     resetStoreProducts: () => Promise<void>;
     getProductHistory: (productId: string) => Promise<StockMovement[]>;
     adjustStock: (productId: string, type: 'entry' | 'exit' | 'adjustment' | 'sale', amount: number, reference: string, targetBranchId?: number) => Promise<void>;
@@ -46,18 +46,15 @@ export const ProductProvider: React.FC<{ children: ReactNode }> = ({ children })
     };
 
     const updateProduct = async (updatedProduct: Product) => {
-        let previousProduct: Product | undefined;
-        setProducts(prev => {
-            previousProduct = prev.find(p => p.id === updatedProduct.id);
-            return prev.map(p => p.id === updatedProduct.id ? updatedProduct : p);
-        });
+        const previousProduct = products.find(p => p.id === updatedProduct.id);
+        setProducts(prev => prev.map(p => p.id === updatedProduct.id ? updatedProduct : p));
         logActivity('update_product', `Editó producto: ${updatedProduct.title}`);
         try {
             return await api.saveProduct(updatedProduct, currentUser?.id, currentUser?.name);
         } catch (error) {
             // Revertir cambios optimistas si el servidor rechaza (p. ej. 409 conflicto de stock)
             if (previousProduct) {
-                setProducts(prev => prev.map(p => p.id === updatedProduct.id ? previousProduct! : p));
+                setProducts(prev => prev.map(p => p.id === updatedProduct.id ? previousProduct : p));
             }
             console.error('Error al actualizar producto:', error);
             throw error;
@@ -142,15 +139,33 @@ export const ProductProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
     };
 
-    // --- LÓGICA DE BORRADO SEGURO DE PRODUCTO ---
-    const deleteProduct = (id: string) => {
-        const productToDelete = products.find(p => p.id === id);
-        const imagesToDelete = productToDelete ? productToDelete.images : [];
-        const productName = productToDelete ? productToDelete.title : id;
+    // --- LÓGICA DE BORRADO SEGURO DE PRODUCTO (ASÍNCRONA + ROLLBACK) ---
+    const deleteProduct = async (id: string): Promise<void> => {
+        const deletedIndex = products.findIndex(p => p.id === id);
+        const deletedProduct = deletedIndex !== -1 ? products[deletedIndex] : undefined;
 
-        logActivity('delete_product', `Eliminó producto: ${productName}`);
         setProducts(prev => prev.filter(p => p.id !== id));
-        api.deleteProduct(id, imagesToDelete).catch(console.error);
+
+        const imagesToDelete = deletedProduct ? deletedProduct.images : [];
+        const productName = deletedProduct ? deletedProduct.title : id;
+
+        try {
+            await api.deleteProduct(id, imagesToDelete);
+            logActivity('delete_product', `Eliminó producto: ${productName}`);
+        } catch (error) {
+            // Revertir eliminación optimista si el servidor falla o rechaza
+            if (deletedProduct) {
+                setProducts(prev => {
+                    if (prev.some(p => p.id === deletedProduct.id)) return prev;
+                    const next = [...prev];
+                    const insertAt = deletedIndex >= 0 && deletedIndex <= next.length ? deletedIndex : 0;
+                    next.splice(insertAt, 0, deletedProduct);
+                    return next;
+                });
+            }
+            console.error('Error al eliminar producto:', error);
+            throw error;
+        }
     };
 
     const addCategory = async (category: Category) => {
@@ -165,18 +180,45 @@ export const ProductProvider: React.FC<{ children: ReactNode }> = ({ children })
         try {
             await api.saveCategory(category);
         } catch (e) {
+            setCategories(prev => prev.filter(c => c.id !== category.id));
             console.error("Error saving category", e);
+            throw e;
         }
     };
 
-    const updateCategory = (category: Category) => {
+    const updateCategory = async (category: Category): Promise<void> => {
+        const previousCategory = categories.find(c => c.id === category.id);
         setCategories(prev => prev.map(c => c.id === category.id ? category : c));
-        api.saveCategory(category).catch(console.error);
+        try {
+            await api.saveCategory(category);
+        } catch (e) {
+            if (previousCategory) {
+                setCategories(prev => prev.map(c => c.id === category.id ? previousCategory : c));
+            }
+            console.error("Error updating category", e);
+            throw e;
+        }
     };
 
-    const deleteCategory = (id: string) => {
+    const deleteCategory = async (id: string): Promise<void> => {
+        const deletedIdx = categories.findIndex(c => c.id === id);
+        const deletedCat = deletedIdx !== -1 ? categories[deletedIdx] : undefined;
         setCategories(prev => prev.filter(c => c.id !== id));
-        api.deleteCategory(id).catch(console.error);
+        try {
+            await api.deleteCategory(id);
+        } catch (e) {
+            if (deletedCat) {
+                setCategories(prev => {
+                    if (prev.some(c => c.id === deletedCat.id)) return prev;
+                    const next = [...prev];
+                    const insertAt = deletedIdx >= 0 && deletedIdx <= next.length ? deletedIdx : next.length;
+                    next.splice(insertAt, 0, deletedCat);
+                    return next;
+                });
+            }
+            console.error("Error deleting category", e);
+            throw e;
+        }
     };
 
     /**

@@ -282,6 +282,95 @@ function handleBatchWrite($pdo, $input, $branchId) {
             }
         }
         
+        elseif ($type === 'credit_accounts') {
+            $stmt = $pdo->prepare("INSERT INTO `credit_accounts` (id, code, order_id, branch_id, customer_phone, phone_canon10, customer_name, credit_type, currency_anchor, rate_policy, origination_rate, principal_usd, down_payment_usd, financed_amount_usd, balance_usd, total_paid_usd, discount_usd, status, auto_remind, issued_at, due_at, paid_at, last_payment_at, seller_id, seller_name, notes)
+            VALUES (:id, :code, :order_id, :branch_id, :customer_phone, :phone_canon10, :customer_name, :credit_type, :currency_anchor, :rate_policy, :origination_rate, :principal_usd, :down_payment_usd, :financed_amount_usd, :balance_usd, :total_paid_usd, :discount_usd, :status, :auto_remind, :issued_at, :due_at, :paid_at, :last_payment_at, :seller_id, :seller_name, :notes)
+            ON DUPLICATE KEY UPDATE balance_usd=VALUES(balance_usd), total_paid_usd=VALUES(total_paid_usd), discount_usd=VALUES(discount_usd), status=VALUES(status), paid_at=VALUES(paid_at), last_payment_at=VALUES(last_payment_at)");
+            foreach ($items as $ca) {
+                if (empty($ca['id']) || empty($ca['code'])) continue;
+                $stmt->execute([
+                    ':id' => strval($ca['id']),
+                    ':code' => strval($ca['code']),
+                    ':order_id' => $ca['order_id'] ?? null,
+                    ':branch_id' => intval($ca['branch_id'] ?? 1),
+                    ':customer_phone' => strval($ca['customer_phone'] ?? ''),
+                    ':phone_canon10' => strval($ca['phone_canon10'] ?? ''),
+                    ':customer_name' => strval($ca['customer_name'] ?? 'Cliente'),
+                    ':credit_type' => strval($ca['credit_type'] ?? 'open_account'),
+                    ':currency_anchor' => strval($ca['currency_anchor'] ?? 'usd'),
+                    ':rate_policy' => strval($ca['rate_policy'] ?? 'bcv'),
+                    ':origination_rate' => floatval($ca['origination_rate'] ?? 0),
+                    ':principal_usd' => floatval($ca['principal_usd'] ?? 0),
+                    ':down_payment_usd' => floatval($ca['down_payment_usd'] ?? 0),
+                    ':financed_amount_usd' => floatval($ca['financed_amount_usd'] ?? max(0, floatval($ca['principal_usd'] ?? 0) - floatval($ca['down_payment_usd'] ?? 0))),
+                    ':balance_usd' => floatval($ca['balance_usd'] ?? 0),
+                    ':total_paid_usd' => floatval($ca['total_paid_usd'] ?? 0),
+                    ':discount_usd' => floatval($ca['discount_usd'] ?? 0),
+                    ':status' => strval($ca['status'] ?? 'active'),
+                    ':auto_remind' => !empty($ca['auto_remind']) ? 1 : 0,
+                    ':issued_at' => intval($ca['issued_at'] ?? (time() * 1000)),
+                    ':due_at' => !empty($ca['due_at']) ? intval($ca['due_at']) : null,
+                    ':paid_at' => !empty($ca['paid_at']) ? intval($ca['paid_at']) : null,
+                    ':last_payment_at' => !empty($ca['last_payment_at']) ? intval($ca['last_payment_at']) : null,
+                    ':seller_id' => strval($ca['seller_id'] ?? 'system'),
+                    ':seller_name' => strval($ca['seller_name'] ?? 'Admin'),
+                    ':notes' => $ca['notes'] ?? null,
+                ]);
+            }
+        }
+        elseif ($type === 'credit_installments') {
+            $stmt = $pdo->prepare("INSERT INTO `credit_installments` (id, credit_id, installment_no, due_date, amount_due_usd, paid_usd, status, paid_at)
+            VALUES (:id, :credit_id, :installment_no, :due_date, :amount_due_usd, :paid_usd, :status, :paid_at)
+            ON DUPLICATE KEY UPDATE paid_usd=VALUES(paid_usd), status=VALUES(status), paid_at=VALUES(paid_at)");
+            foreach ($items as $ci) {
+                if (empty($ci['id']) || empty($ci['credit_id'])) continue;
+                $stmt->execute([
+                    ':id' => strval($ci['id']),
+                    ':credit_id' => strval($ci['credit_id']),
+                    ':installment_no' => intval($ci['installment_no'] ?? 1),
+                    ':due_date' => intval($ci['due_date'] ?? 0),
+                    ':amount_due_usd' => floatval($ci['amount_due_usd'] ?? 0),
+                    ':paid_usd' => floatval($ci['paid_usd'] ?? 0),
+                    ':status' => strval($ci['status'] ?? 'pending'),
+                    ':paid_at' => !empty($ci['paid_at']) ? intval($ci['paid_at']) : null,
+                ]);
+            }
+        }
+        elseif ($type === 'credit_ledger') {
+            $stmt = $pdo->prepare("INSERT IGNORE INTO `credit_ledger` (id, receipt_code, credit_id, customer_phone, phone_canon10, branch_id, entry_type, direction, amount_usd, balance_after_usd, wallet_after_usd, payment_method, bank_name, currency_paid, amount_native, exchange_rate_used, rate_mode, reference_code, receipt_image_url, idempotency_key, reversed_entry_id, batch_group_id, created_by_id, created_by_name, notes, created_at)
+            VALUES (:id, :receipt_code, :credit_id, :customer_phone, :phone_canon10, :branch_id, :entry_type, :direction, :amount_usd, :balance_after_usd, :wallet_after_usd, :payment_method, :bank_name, :currency_paid, :amount_native, :exchange_rate_used, :rate_mode, :reference_code, :receipt_image_url, :idempotency_key, :reversed_entry_id, :batch_group_id, :created_by_id, :created_by_name, :notes, :created_at)");
+            foreach ($items as $cl) {
+                if (empty($cl['id'])) continue;
+                $stmt->execute([
+                    ':id' => strval($cl['id']),
+                    ':receipt_code' => $cl['receipt_code'] ?? null,
+                    ':credit_id' => $cl['credit_id'] ?? null,
+                    ':customer_phone' => strval($cl['customer_phone'] ?? ''),
+                    ':phone_canon10' => strval($cl['phone_canon10'] ?? ''),
+                    ':branch_id' => intval($cl['branch_id'] ?? 1),
+                    ':entry_type' => strval($cl['entry_type'] ?? 'payment'),
+                    ':direction' => strval($cl['direction'] ?? 'credit'),
+                    ':amount_usd' => floatval($cl['amount_usd'] ?? 0),
+                    ':balance_after_usd' => floatval($cl['balance_after_usd'] ?? 0),
+                    ':wallet_after_usd' => floatval($cl['wallet_after_usd'] ?? 0),
+                    ':payment_method' => $cl['payment_method'] ?? null,
+                    ':bank_name' => $cl['bank_name'] ?? null,
+                    ':currency_paid' => strval($cl['currency_paid'] ?? 'USD'),
+                    ':amount_native' => floatval($cl['amount_native'] ?? 0),
+                    ':exchange_rate_used' => floatval($cl['exchange_rate_used'] ?? 0),
+                    ':rate_mode' => $cl['rate_mode'] ?? 'bcv',
+                    ':reference_code' => $cl['reference_code'] ?? null,
+                    ':receipt_image_url' => $cl['receipt_image_url'] ?? null,
+                    ':idempotency_key' => $cl['idempotency_key'] ?? null,
+                    ':reversed_entry_id' => $cl['reversed_entry_id'] ?? null,
+                    ':batch_group_id' => $cl['batch_group_id'] ?? null,
+                    ':created_by_id' => strval($cl['created_by_id'] ?? 'system'),
+                    ':created_by_name' => strval($cl['created_by_name'] ?? 'Admin'),
+                    ':notes' => $cl['notes'] ?? null,
+                    ':created_at' => intval($cl['created_at'] ?? (time() * 1000)),
+                ]);
+            }
+        }
         $pdo->commit();
         jsonResponse(['status' => 'success', 'count' => count($items), 'skipped' => $skipped]);
     } catch (Exception $e) {

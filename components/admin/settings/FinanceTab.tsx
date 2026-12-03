@@ -7,6 +7,7 @@ import { useStore } from '../../../context/StoreContext';
 import { useNotification } from '../../../context/NotificationContext';
 import { generateId } from '../Shared';
 import { MetalRatesManager, isJewelryPluginEnabled as checkJewelryPlugin } from '../../../plugins/jewelry';
+import { isCreditsPluginEnabled as checkCreditsPlugin } from '../../../plugins/credits';
 
 // Modal de Simulación (Integrado localmente)
 const PriceSimulationModal = ({ isOpen, onClose, products, percentage, rounding, onApply }: any) => {
@@ -90,8 +91,9 @@ interface FinanceTabProps {
 }
 
 export const FinanceTab: React.FC<FinanceTabProps> = ({ settings, onUpdate }) => {
-    const { products, bulkUpdatePrices, exchangeRate, exchangeRateParalelo, exchangeRateEuro, activeCurrencySymbol } = useStore();
+    const { products, bulkUpdatePrices, exchangeRate, exchangeRateParalelo, exchangeRateEuro, activeCurrencySymbol, refreshStoreData } = useStore();
     const { addNotification } = useNotification();
+    const [togglingCredits, setTogglingCredits] = useState(false);
     
     const [inflationGap, setInflationGap] = useState(0);
     const [targetPercentage, setTargetPercentage] = useState(0);
@@ -416,6 +418,49 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({ settings, onUpdate }) =>
                             ))}
                         </div>
                     </div>
+                </div>
+            </Card>
+
+            {/* PLUGIN CUENTAS POR COBRAR */}
+            <Card className="p-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3">
+                        <div className="p-2.5 bg-ios-blue/10 text-ios-blue rounded-xl shrink-0">
+                            <Wallet size={20} />
+                        </div>
+                        <div>
+                            <div className="flex items-center gap-2">
+                                <h3 className="text-base font-bold text-ios-text dark:text-white">Cuentas por Cobrar</h3>
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${checkCreditsPlugin(settings) ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-gray-100 text-gray-500 dark:bg-white/10 dark:text-gray-400'}`}>
+                                    {checkCreditsPlugin(settings) ? 'Activo' : 'Inactivo'}
+                                </span>
+                            </div>
+                            <p className="text-xs text-ios-subtext mt-1 max-w-xl">
+                                Habilita la libreta de fiados en el POS, abonos mixtos en divisas y bolívares, saldo a favor para vueltos y recordatorios por WhatsApp.
+                            </p>
+                        </div>
+                    </div>
+                    <button
+                        type="button"
+                        disabled={togglingCredits}
+                        onClick={async () => {
+                            setTogglingCredits(true);
+                            try {
+                                const next = !checkCreditsPlugin(settings);
+                                await Promise.resolve(onUpdate({ plugin_credits_enabled: next }));
+                                await refreshStoreData();
+                            } finally {
+                                setTogglingCredits(false);
+                            }
+                        }}
+                        className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all shrink-0 disabled:opacity-50 ${
+                            checkCreditsPlugin(settings)
+                                ? 'bg-gray-100 hover:bg-gray-200 dark:bg-white/10 dark:hover:bg-white/15 text-gray-700 dark:text-gray-200'
+                                : 'bg-ios-blue hover:brightness-110 text-white shadow-sm'
+                        }`}
+                    >
+                        {togglingCredits ? 'Actualizando...' : checkCreditsPlugin(settings) ? 'Desactivar' : 'Activar módulo'}
+                    </button>
                 </div>
             </Card>
 

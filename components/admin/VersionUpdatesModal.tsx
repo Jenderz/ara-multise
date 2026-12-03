@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
     X, Sparkles, Heart, Compass, Zap, Boxes, 
     Smartphone, LayoutDashboard, BellRing, Printer,
-    SlidersHorizontal, Layers, Store, Check, Calendar
+    SlidersHorizontal, Layers, Store, Check, Calendar, CheckCircle2, ShieldCheck
 } from 'lucide-react';
 import { VersionRelease, LATEST_RELEASE } from '../../data/versionUpdates';
 
@@ -73,6 +73,10 @@ export const VersionUpdatesModal: React.FC<VersionUpdatesModalProps> = ({
                 return <Layers {...props} className="text-purple-500" />;
             case 'Store':
                 return <Store {...props} className="text-sky-500" />;
+            case 'CheckCircle2':
+                return <CheckCircle2 {...props} className="text-emerald-500" />;
+            case 'ShieldCheck':
+                return <ShieldCheck {...props} className="text-emerald-600" />;
             default:
                 return <Sparkles {...props} className="text-amber-500" />;
         }

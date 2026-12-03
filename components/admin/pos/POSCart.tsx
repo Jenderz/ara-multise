@@ -1,11 +1,12 @@
 
-import React, { useState, useEffect, useMemo } from 'react';
-import { Customer, SalesAdvisor, PaymentMethod } from '../../../types';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Customer, SalesAdvisor, PaymentMethod, CreditPlanInput } from '../../../types';
 import { useStore } from '../../../context/StoreContext';
 import { usePOS } from '../../../context/POSContext';
 import { Button } from '../../UIComponents';
-import { ShoppingCart, Plus, Minus, Trash2, X, User, FileText, PauseCircle, Maximize2, Minimize2, Tag, DollarSign, Percent, History, CheckCircle2, UserCheck, Award, UserPlus, ChevronDown, ChevronLeft, CreditCard } from 'lucide-react';
+import { ShoppingCart, Plus, Minus, Trash2, X, User, FileText, PauseCircle, Maximize2, Minimize2, Tag, DollarSign, Percent, History, CheckCircle2, UserCheck, Award, UserPlus, ChevronDown, ChevronLeft, CreditCard, BookOpen, Wallet } from 'lucide-react';
 import { extractCedula, matchCustomer, formatCedulaDisplay } from '../../../utils/customerUtils';
+import { CreditCheckoutModal, isCreditsPluginEnabled, hasCreditPerm, fmtUsd } from '../../../plugins/credits';
 
 interface POSCartProps {
     onBackToCatalog?: () => void;
@@ -20,6 +21,7 @@ export const POSCart: React.FC<POSCartProps> = ({ onBackToCatalog }) => {
         removeFromCart,
         clearCart,
         prepareCheckout,
+        processCreditCheckout,
         parkOrder,
         parkedOrders,
         restoreOrder,
@@ -44,6 +46,12 @@ export const POSCart: React.FC<POSCartProps> = ({ onBackToCatalog }) => {
     const [showQuickCustomerModal, setShowQuickCustomerModal] = useState(false);
     const [quickCustData, setQuickCustData] = useState({ name: '', phone: '+58', cedula: '', address: '' });
     const [isSavingQuickCust, setIsSavingQuickCust] = useState(false);
+
+    // --- ESTADO PLUGIN CRÉDITOS / FIADOS ---
+    const [showCreditModal, setShowCreditModal] = useState(false);
+    const [useWalletBalance, setUseWalletBalance] = useState(false);
+    const creditsEnabled = isCreditsPluginEnabled(settings);
+    const canIssueCredit = creditsEnabled && hasCreditPerm(currentUser, 'credits_issue');
 
     // --- ESTADO PARA ASIGNACIÓN DE ASESOR DE PISO (OPCIONAL) Y COMISIÓN ---
     const [selectedAdvisorId, setSelectedAdvisorId] = useState<string>('');
@@ -148,8 +156,19 @@ export const POSCart: React.FC<POSCartProps> = ({ onBackToCatalog }) => {
         return val;
     }, [cartTotal, discountValue, discountType]);
 
+    const liveSelectedCustomer = useMemo(() => {
+        if (!selectedCustomer) return null;
+        return customers.find(c => c.phone === selectedCustomer.phone) || selectedCustomer;
+    }, [selectedCustomer, customers]);
+
     const finalTotal = Math.max(0, cartTotal - discountAmount);
-    const totalBs = finalTotal * activeExchangeRate;
+    const selectedWalletUsd = Number(liveSelectedCustomer?.walletBalanceUsd || 0);
+    const selectedDebtUsd = Number(liveSelectedCustomer?.creditBalanceUsd || 0);
+    const walletAppliedUsd = (creditsEnabled && useWalletBalance && selectedWalletUsd > 0.009)
+        ? Number(Math.min(finalTotal, selectedWalletUsd).toFixed(2))
+        : 0;
+    const netToPayNow = Math.max(0, Number((finalTotal - walletAppliedUsd).toFixed(2)));
+    const totalBs = netToPayNow * activeExchangeRate;
 
     // Comisión opcional para el asesor seleccionado
     const activeCommissionRate = applyCommission 
@@ -171,12 +190,31 @@ export const POSCart: React.FC<POSCartProps> = ({ onBackToCatalog }) => {
     const [paymentMethod, setPaymentMethod] = useState(initialMethod);
     const [mixedPayments, setMixedPayments] = useState<{ method: string, amount: string }[]>([{ method: initialMethod, amount: '' }]);
 
+    const prevCartLenRef = useRef<number>(cart.length);
+
     useEffect(() => {
-        if (cart.length === 0) {
+        if (prevCartLenRef.current > 0 && cart.length === 0) {
+            setSelectedAdvisorId('');
+            setSelectedAdvisorObj(null);
+            setApplyCommission(false);
+            setCustomCommissionRate('0');
+            setOrderNote('');
+            setIsMixedPayment(false);
+            setMixedPayments([{ method: initialMethod, amount: '' }]);
+            setCustomerInput('');
+            setCustomerPhone('+58');
+            setCustomerCedula('');
+            setSelectedCustomer(null);
+            setUseWalletBalance(false);
+            setShowCustomerDetails(false);
+            setDiscountValue('');
+            setShowDiscountInput(false);
+        } else if (cart.length === 0) {
             setDiscountValue('');
             setShowDiscountInput(false);
         }
-    }, [cart]);
+        prevCartLenRef.current = cart.length;
+    }, [cart.length]);
 
     useEffect(() => {
         if (!customerInput || selectedCustomer) {
@@ -194,6 +232,7 @@ export const POSCart: React.FC<POSCartProps> = ({ onBackToCatalog }) => {
         setCustomerPhone(c.phone || '+58');
         const resolvedCedula = extractCedula(c.cedula, c.address);
         setCustomerCedula(resolvedCedula || '');
+        setUseWalletBalance(false);
         setShowSuggestions(false);
     };
 
@@ -202,6 +241,7 @@ export const POSCart: React.FC<POSCartProps> = ({ onBackToCatalog }) => {
         setCustomerInput('');
         setCustomerPhone('+58');
         setCustomerCedula('');
+        setUseWalletBalance(false);
         setShowCustomerDetails(false);
         setShowSuggestions(false);
     };
@@ -267,9 +307,9 @@ export const POSCart: React.FC<POSCartProps> = ({ onBackToCatalog }) => {
         setMixedPayments(newPayments);
     };
 
-    const remaining = finalTotal - mixedPayments.reduce((acc, row) => acc + (parseFloat(row.amount) || 0), 0);
+    const remaining = netToPayNow - mixedPayments.reduce((acc, row) => acc + (parseFloat(row.amount) || 0), 0);
 
-    const handleCheckoutClick = () => {
+    const buildPosCheckoutDetails = () => {
         const name = selectedCustomer ? selectedCustomer.name : (customerInput || 'Cliente Mostrador');
         const phone = selectedCustomer ? selectedCustomer.phone : customerPhone;
 
@@ -285,40 +325,42 @@ export const POSCart: React.FC<POSCartProps> = ({ onBackToCatalog }) => {
         let finalPaymentMethod = paymentMethod;
 
         if (isMixedPayment) {
-            if (Math.abs(remaining) > 0.01) {
-                alert(`Los montos no coinciden. Faltan $${remaining.toFixed(2)}`);
-                return;
-            }
             finalPaymentMethod = mixedPayments
                 .filter(p => parseFloat(p.amount) > 0)
                 .map(p => `${p.method} ($${parseFloat(p.amount).toFixed(2)})`)
                 .join(' + ');
         }
+        if (walletAppliedUsd > 0.009) {
+            finalPaymentMethod = netToPayNow <= 0.009
+                ? `Saldo a Favor ($${walletAppliedUsd.toFixed(2)})`
+                : `Saldo a Favor ($${walletAppliedUsd.toFixed(2)}) + ${finalPaymentMethod}`;
+        }
 
         const commissionRate = applyCommission ? activeCommissionRate : 0;
         const advisorCommission = applyCommission ? estimatedCommission : 0;
 
-        // Recuperar asesor activo garantizando que nunca se pierda por retardo de render
-        const activeAdv = selectedAdvisor 
-            || selectedAdvisorObj 
+        const activeAdv = selectedAdvisor
+            || selectedAdvisorObj
             || availableAdvisors.find(a => a.id === selectedAdvisorId)
             || (settings.salesAdvisors || []).find(a => a.id === selectedAdvisorId)
             || localQuickAdvisors.find(a => a.id === selectedAdvisorId);
 
-        prepareCheckout({ 
-            name, 
-            phone, 
-            finalAddress, 
+        return {
+            name,
+            phone,
+            finalAddress,
             customerCedula: customerCedula.trim(),
-            finalPaymentMethod, 
+            finalPaymentMethod,
             totalOverride: finalTotal,
+            walletUsedUsd: walletAppliedUsd,
             advisorId: activeAdv ? activeAdv.id : (selectedAdvisorId || null),
             advisorName: activeAdv ? activeAdv.name : null,
             advisorCommission,
-            advisorRate: commissionRate
-        });
+            advisorRate: commissionRate,
+        };
+    };
 
-        // Reset local state (incluyendo asesor para que la siguiente venta inicie como Venta Directa en Caja)
+    const resetPosAfterSale = () => {
         setSelectedAdvisorId('');
         setSelectedAdvisorObj(null);
         setApplyCommission(false);
@@ -330,9 +372,35 @@ export const POSCart: React.FC<POSCartProps> = ({ onBackToCatalog }) => {
         setCustomerPhone('+58');
         setCustomerCedula('');
         setSelectedCustomer(null);
+        setUseWalletBalance(false);
         setShowCustomerDetails(false);
         setDiscountValue('');
         setShowDiscountInput(false);
+    };
+
+    const handleCheckoutClick = () => {
+        if (isMixedPayment && Math.abs(remaining) > 0.01) {
+            alert(`Los montos no coinciden. Faltan $${remaining.toFixed(2)}`);
+            return;
+        }
+        prepareCheckout(buildPosCheckoutDetails());
+    };
+
+    const handleOpenCreditModal = () => {
+        const phoneCheck = (selectedCustomer ? selectedCustomer.phone : customerPhone).replace(/\D+/g, '');
+        if (phoneCheck.length < 7) {
+            setShowCustomerDetails(true);
+            alert('Para anotar un fiado debes seleccionar un cliente o ingresar su teléfono WhatsApp.');
+            return;
+        }
+        setShowCreditModal(true);
+    };
+
+    const handleConfirmFiado = async (creditPlan: CreditPlanInput, cedulaOverride?: string) => {
+        const base = buildPosCheckoutDetails();
+        if (cedulaOverride) base.customerCedula = cedulaOverride;
+        await processCreditCheckout(base, creditPlan);
+        resetPosAfterSale();
     };
 
     const handlePark = () => {
@@ -678,10 +746,33 @@ export const POSCart: React.FC<POSCartProps> = ({ onBackToCatalog }) => {
                                                     <span className="text-[9px] text-gray-400 italic">Sin CI</span>
                                                 )}
                                             </div>
-                                            <div className="flex items-center gap-2 text-[10px] text-gray-500 dark:text-gray-400 font-mono">
-                                                <span>{customerPhone}</span>
-                                                {orderNote && <span className="text-[9px] text-amber-500 font-sans italic truncate max-w-[100px]">Nota: {orderNote}</span>}
-                                            </div>
+                                                <div className="flex items-center gap-2 text-[10px] text-gray-500 dark:text-gray-400 font-mono">
+                                                    <span>{customerPhone}</span>
+                                                    {orderNote && <span className="text-[9px] text-amber-500 font-sans italic truncate max-w-[100px]">Nota: {orderNote}</span>}
+                                                </div>
+                                                {creditsEnabled && (selectedDebtUsd > 0.009 || selectedWalletUsd > 0.009) && (
+                                                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                                        {selectedDebtUsd > 0.009 && (
+                                                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300">
+                                                                Debe {fmtUsd(selectedDebtUsd)}
+                                                            </span>
+                                                        )}
+                                                        {selectedWalletUsd > 0.009 && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setUseWalletBalance(v => !v)}
+                                                                className={`text-[9px] font-bold px-1.5 py-0.5 rounded flex items-center gap-1 transition-all ${
+                                                                    useWalletBalance
+                                                                        ? 'bg-indigo-600 text-white shadow-xs'
+                                                                        : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300 hover:bg-indigo-200'
+                                                                }`}
+                                                            >
+                                                                <Wallet size={10} />
+                                                                {useWalletBalance ? `✓ Usando ${fmtUsd(walletAppliedUsd)}` : `Saldo a Favor: ${fmtUsd(selectedWalletUsd)}`}
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                )}
                                         </div>
                                     </div>
 
@@ -934,27 +1025,44 @@ export const POSCart: React.FC<POSCartProps> = ({ onBackToCatalog }) => {
                                     </span>
                                 </div>
                                 <div className="text-right">
-                                    {discountAmount > 0 && (
+                                    {(discountAmount > 0 || walletAppliedUsd > 0.009) && (
                                         <p className="text-xs text-red-500 font-bold line-through opacity-60">
                                             ${cartTotal.toFixed(2)}
                                         </p>
                                     )}
-                                    <span className="text-3xl font-black text-ios-text dark:text-white tracking-tight leading-none">{activeCurrencySymbol}{finalTotal.toFixed(2)}</span>
+                                    {walletAppliedUsd > 0.009 && (
+                                        <p className="text-[10px] text-indigo-600 dark:text-indigo-400 font-bold">
+                                            A Favor: -{fmtUsd(walletAppliedUsd)}
+                                        </p>
+                                    )}
+                                    <span className="text-3xl font-black text-ios-text dark:text-white tracking-tight leading-none">{activeCurrencySymbol}{netToPayNow.toFixed(2)}</span>
                                 </div>
                             </div>
 
                             {/* Botones de acción principales con márgenes ergonómicos */}
-                            <div className="flex items-center gap-2.5 pt-1">
+                            <div className="flex items-center gap-2 pt-1">
                                 <button 
                                     type="button"
-                                    onClick={() => { clearCart(); setSelectedAdvisorId(''); setApplyCommission(false); setCustomCommissionRate('0'); }} 
+                                    onClick={() => { clearCart(); setSelectedAdvisorId(''); setApplyCommission(false); setCustomCommissionRate('0'); setUseWalletBalance(false); }} 
                                     disabled={cart.length === 0} 
                                     title="Vaciar Carrito"
                                     aria-label="Vaciar Carrito"
-                                    className="w-12 h-12 rounded-2xl bg-red-50 text-red-600 hover:bg-red-100 dark:bg-red-950/40 dark:text-red-400 border border-red-200/50 dark:border-red-900/30 shrink-0 flex items-center justify-center transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed shadow-sm cursor-pointer"
+                                    className="w-11 h-12 rounded-2xl bg-red-50 text-red-600 hover:bg-red-100 dark:bg-red-950/40 dark:text-red-400 border border-red-200/50 dark:border-red-900/30 shrink-0 flex items-center justify-center transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed shadow-sm cursor-pointer"
                                 >
-                                    <Trash2 size={20} className="shrink-0 text-red-600 dark:text-red-400" />
+                                    <Trash2 size={18} className="shrink-0 text-red-600 dark:text-red-400" />
                                 </button>
+                                {canIssueCredit && (
+                                    <button
+                                        type="button"
+                                        onClick={handleOpenCreditModal}
+                                        disabled={cart.length === 0}
+                                        title="Registrar venta a crédito / fiado"
+                                        className="h-12 px-4 text-xs sm:text-sm font-black uppercase tracking-wide bg-zinc-900 hover:bg-black dark:bg-white dark:hover:bg-gray-100 text-white dark:text-black active:scale-[0.98] rounded-2xl flex items-center justify-center gap-1.5 transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0 shadow-sm"
+                                    >
+                                        <BookOpen size={16} strokeWidth={2.5} className="shrink-0" />
+                                        <span>Fiar</span>
+                                    </button>
+                                )}
                                 <button
                                     type="button"
                                     onClick={handleCheckoutClick}
@@ -1250,6 +1358,18 @@ export const POSCart: React.FC<POSCartProps> = ({ onBackToCatalog }) => {
                     </div>
                 </div>
             )}
+
+            <CreditCheckoutModal
+                isOpen={showCreditModal}
+                onClose={() => setShowCreditModal(false)}
+                totalUsd={finalTotal}
+                customerName={liveSelectedCustomer ? liveSelectedCustomer.name : (customerInput || 'Cliente')}
+                customerPhone={liveSelectedCustomer ? liveSelectedCustomer.phone : customerPhone}
+                customerCedula={customerCedula}
+                selectedCustomer={liveSelectedCustomer}
+                walletAppliedUsd={walletAppliedUsd}
+                onConfirmFiado={handleConfirmFiado}
+            />
         </div>
     );
 };

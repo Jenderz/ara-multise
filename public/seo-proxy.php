@@ -22,6 +22,8 @@
 header('Content-Type: text/html; charset=utf-8');
 header('X-Robots-Tag: index, follow');
 
+require_once __DIR__ . '/lib/tenant.php';
+
 $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
 $cleanHost = preg_replace('/[^a-zA-Z0-9_\-\.]/', '_', $host);
 $protocol = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on') ? 'https' : 'http';
@@ -30,7 +32,7 @@ $STORE_URL = "{$protocol}://{$host}";
 $API_ENDPOINT = "{$STORE_URL}/api.php?action=get_all&t=" . time();
 $APP_TOKEN    = 'AraEcom_v5_Secure';
 
-$CACHE_DIR    = __DIR__ . '/cache/seo/';
+$CACHE_DIR    = TENANT_CACHE_DIR . '/seo/';
 $CACHE_TTL    = 3600; // 1 hora
 $HTTP_TIMEOUT = 5;
 
@@ -76,20 +78,8 @@ if (empty($slug) || in_array($mode, ['store', 'shop', 'about'])) {
     $contactEmail   = '';
     $contactAddress = '';
 
-    // 1. Consultar base de datos directamente
-    $configCandidates = [
-        __DIR__ . '/lib/config.php',
-        __DIR__ . '/public/lib/config.php',
-        dirname(__DIR__) . '/lib/config.php',
-        dirname(__DIR__) . '/public/lib/config.php'
-    ];
-    foreach ($configCandidates as $candidate) {
-        if (file_exists($candidate)) {
-            require_once $candidate;
-            break;
-        }
-    }
-        if (function_exists('getDBConnection')) {
+    // 1. Consultar base de datos directamente (cargada desde tenant.php)
+        if (function_exists('getDBConnection') && (!defined('ARA_TENANT_CONFIG_FOUND') || ARA_TENANT_CONFIG_FOUND)) {
             try {
                 $pdo = getDBConnection();
                 $stmt = $pdo->query("SELECT `setting_key`, `setting_value` FROM `settings` WHERE `setting_key` IN ('storeName', 'seoTitle', 'seoDescription', 'appIconUrl', 'logoUrl', 'whatsappNumber', 'contactEmail', 'contactAddress')");
@@ -357,20 +347,8 @@ if (file_exists($cacheFile) && (time() - filemtime($cacheFile)) < $CACHE_TTL) {
 $product   = null;
 $storeName = 'Tienda Oficial';
 
-// 1. Intentar consultar BD directamente
-$configCandidates = [
-    __DIR__ . '/lib/config.php',
-    __DIR__ . '/public/lib/config.php',
-    dirname(__DIR__) . '/lib/config.php',
-    dirname(__DIR__) . '/public/lib/config.php'
-];
-foreach ($configCandidates as $candidate) {
-    if (file_exists($candidate)) {
-        require_once $candidate;
-        break;
-    }
-}
-    if (function_exists('getDBConnection')) {
+// 1. Intentar consultar BD directamente (cargada desde tenant.php)
+    if (function_exists('getDBConnection') && (!defined('ARA_TENANT_CONFIG_FOUND') || ARA_TENANT_CONFIG_FOUND)) {
         try {
             $pdo = getDBConnection();
             $stmt = $pdo->prepare("SELECT * FROM `products` WHERE `id` = :id LIMIT 1");

@@ -6,16 +6,19 @@ import { AdminSidebar } from '../components/admin/AdminSidebar';
 import { DashboardModule } from '../components/admin/DashboardModule';
 import { InventoryHub } from '../components/admin/InventoryHub';
 import { OrdersModule } from '../components/admin/OrdersModule';
-import { CustomersModule } from '../components/admin/CustomersModule';
+import { CRMHub } from '../components/admin/CRMHub';
 import { MarketingModule } from '../components/admin/MarketingModule';
 import { SettingsModule } from '../components/admin/SettingsModule';
 import { StatisticsModule } from '../components/admin/StatisticsModule';
 import { UsersModule } from '../components/admin/UsersModule';
 import { POSModule } from '../components/admin/POSModule';
 import { TransactionsModule } from '../components/admin/TransactionsModule';
+import { CreditsModule } from '../components/admin/CreditsModule';
+import { isCreditsPluginEnabled } from '../plugins/credits';
 import { SEO } from '../components/SEO';
-import { SmartAssistant } from '../components/admin/SmartAssistant';
 import { VersionUpdatesModal } from '../components/admin/VersionUpdatesModal';
+import { api } from '../services/api';
+import { CrmStateResponse } from '../types';
 
 import {
     Menu, Home, Store, UserCog, Settings, ChevronDown
@@ -28,10 +31,10 @@ export const Admin = () => {
         userRole, currentUser, login, logout, products, addProduct, deleteProduct, updateProduct,
         orders, updateOrder, customers, settings, updateSettings, coupons, addCoupon, toggleCoupon, deleteCoupon,
         categories, addCategory, updateCategory, deleteCategory, refreshStoreData,
-        branches, currentBranch, switchBranch
+        branches, currentBranch, switchBranch, creditsSummary
     } = useStore();
 
-    const [activeTab, setActiveTab] = useState<'dashboard' | 'pos' | 'inventory' | 'orders' | 'transactions' | 'customers' | 'users' | 'marketing' | 'settings' | 'statistics'>(() => {
+    const [activeTab, setActiveTab] = useState<'dashboard' | 'pos' | 'inventory' | 'orders' | 'transactions' | 'credits' | 'customers' | 'users' | 'marketing' | 'settings' | 'statistics'>(() => {
         return (localStorage.getItem('lyberate_admin_tab') as any) || 'dashboard';
     });
 
@@ -42,7 +45,66 @@ export const Admin = () => {
 
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
     const [isBranchMenuOpen, setIsBranchMenuOpen] = useState(false);
+    const [crmState, setCrmState] = useState<CrmStateResponse | null>(null);
     const navigate = useNavigate();
+
+    const canAccessCrm = userRole === 'admin'
+        || (Array.isArray(currentUser?.permissions) && (
+            currentUser.permissions.includes('customers')
+            || currentUser.permissions.includes('orders')
+            || currentUser.permissions.includes('all')
+        ));
+
+    const loadCrmState = async () => {
+        if (!userRole || !canAccessCrm || settings.plugin_crm_enabled === false) return;
+        try {
+            const res = await api.crmGetState();
+            if (res?.ok) setCrmState(res);
+        } catch {
+            // Silencioso si el tenant aún no migra a v15 o no tiene permisos
+        }
+    };
+
+    const effectiveCrmTier = settings.plugin_crm_enabled === false
+        ? 'off'
+        : (crmState?.settings?.crm_tier || 'off');
+
+    useEffect(() => {
+        if (!userRole || !canAccessCrm || settings.plugin_crm_enabled === false) {
+            setCrmState(null);
+            try { sessionStorage.setItem('ara_crm_tier', 'off'); } catch {}
+            if (!userRole) {
+                try { sessionStorage.removeItem('ara_crm_tier'); } catch {}
+            }
+            return;
+        }
+        loadCrmState();
+        try {
+            const ep = localStorage.getItem('ara_push_endpoint');
+            if (ep) {
+                api.syncPushActivity({ endpoint: ep }).catch(() => {});
+            }
+        } catch {}
+    }, [userRole, canAccessCrm, settings.plugin_crm_enabled]);
+
+    // Refresco ligero cada 30s del contador CRM en el sidebar cuando el CRM está activo y la pestaña visible
+    useEffect(() => {
+        if (!userRole || effectiveCrmTier === 'off') return;
+        const intervalId = window.setInterval(() => {
+            if (document.visibilityState === 'visible') {
+                loadCrmState();
+            }
+        }, 30000);
+        return () => window.clearInterval(intervalId);
+    }, [userRole, effectiveCrmTier]);
+
+    useEffect(() => {
+        const handler = () => {
+            if (effectiveCrmTier !== 'off') setActiveTab('marketing');
+        };
+        window.addEventListener('ara:open-wa-campaign', handler);
+        return () => window.removeEventListener('ara:open-wa-campaign', handler);
+    }, [effectiveCrmTier]);
 
     // Verificar si es multi-sede
     const isMultiBranch = settings.planTier !== 'single';
@@ -66,10 +128,19 @@ export const Admin = () => {
 
         if (module === 'transactions') return perms.includes('orders');
 
+        if (module === 'credits') {
+            if (!isCreditsPluginEnabled(settings)) return false;
+            return perms.includes('credits_view') || perms.includes('credits_issue') || perms.includes('credits_collect') || perms.includes('credits_manage') || perms.includes('all');
+        }
+
         return perms.includes(module);
     };
 
     useEffect(() => {
+        if (userRole === 'admin' && activeTab === 'credits' && !isCreditsPluginEnabled(settings)) {
+            setActiveTab('dashboard');
+            return;
+        }
         if (userRole === 'seller') {
             if (!hasPermission(activeTab)) {
                 const defaults = ['dashboard', 'pos', 'orders'];
@@ -201,6 +272,9 @@ export const Admin = () => {
                 isMobileOpen={isSidebarOpen}
                 setIsMobileOpen={setIsSidebarOpen}
                 onOpenVersionUpdates={() => setIsVersionModalOpen(true)}
+                crmUnreadCount={effectiveCrmTier !== 'off' ? ((crmState?.unread_total || 0) + (crmState?.waiting_payment_count || 0)) : 0}
+                crmTier={effectiveCrmTier}
+                creditsAlertCount={isCreditsPluginEnabled(settings) ? ((creditsSummary?.overdueCount || 0) + (creditsSummary?.pendingCapturesCount || 0)) : 0}
             />
 
             <main className="flex-1 overflow-y-auto overflow-x-hidden h-[calc(100dvh-70px)] lg:h-screen p-3 sm:p-4 lg:p-8 w-full max-w-full bg-ios-bg dark:bg-black pb-28 lg:pb-8 min-w-0 transition-all duration-300">
@@ -222,17 +296,16 @@ export const Admin = () => {
 
                 {activeTab === 'orders' && hasPermission('orders') && <OrdersModule orders={orders} updateOrder={updateOrder} settings={settings} />}
                 {activeTab === 'transactions' && hasPermission('orders') && <TransactionsModule />}
-                {activeTab === 'customers' && hasPermission('customers') && <CustomersModule orders={orders} />}
+                {activeTab === 'credits' && isCreditsPluginEnabled(settings) && hasPermission('credits') && <CreditsModule />}
+                {activeTab === 'customers' && hasPermission('customers') && (
+                    <CRMHub orders={orders} crmState={crmState} onRefreshCrmState={loadCrmState} />
+                )}
                 {activeTab === 'statistics' && hasPermission('statistics') && <StatisticsModule orders={orders} products={products} customers={customers} categories={categories} />}
 
                 {userRole === 'admin' && activeTab === 'users' && <UsersModule />}
-                {userRole === 'admin' && activeTab === 'marketing' && <MarketingModule coupons={coupons} addCoupon={addCoupon} toggleCoupon={toggleCoupon} deleteCoupon={deleteCoupon} settings={settings} updateSettings={updateSettings} />}
+                {userRole === 'admin' && activeTab === 'marketing' && <MarketingModule coupons={coupons} addCoupon={addCoupon} toggleCoupon={toggleCoupon} deleteCoupon={deleteCoupon} settings={settings} updateSettings={updateSettings} crmTier={effectiveCrmTier} />}
                 {userRole === 'admin' && activeTab === 'settings' && <SettingsModule settings={settings} updateSettings={updateSettings} logout={logout} />}
             </main>
-
-            {(userRole === 'admin' || userRole === 'seller') && (
-                <SmartAssistant activeTab={activeTab} onNavigateTab={setActiveTab} mode="admin" />
-            )}
 
             <VersionUpdatesModal
                 isOpen={isVersionModalOpen}

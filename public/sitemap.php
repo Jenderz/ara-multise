@@ -21,12 +21,14 @@ ini_set('display_errors', 0);
 header('Content-Type: application/xml; charset=utf-8');
 header('X-Robots-Tag: noindex, follow'); // Evita indexar el XML como contenido pero permite seguir los enlaces
 
+require_once __DIR__ . '/lib/tenant.php';
+
 $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
 $cleanHost = preg_replace('/[^a-zA-Z0-9_\-\.]/', '_', $host);
 $protocol = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on') ? 'https' : 'http';
 $STORE_URL = "{$protocol}://{$host}";
 
-$CACHE_DIR = __DIR__ . '/cache/sitemaps/';
+$CACHE_DIR = TENANT_CACHE_DIR . '/sitemaps/';
 if (!is_dir($CACHE_DIR)) {
     @mkdir($CACHE_DIR, 0755, true);
     @file_put_contents($CACHE_DIR . '.htaccess', "Deny from all\n");
@@ -61,20 +63,8 @@ function sitemap_generateSlug($title, $id) {
     return (!empty($s) ? $s : 'producto') . '--' . $id;
 }
 
-// 1. Obtener productos de la base de datos o API
-$configCandidates = [
-    __DIR__ . '/lib/config.php',
-    __DIR__ . '/public/lib/config.php',
-    dirname(__DIR__) . '/lib/config.php',
-    dirname(__DIR__) . '/public/lib/config.php'
-];
-foreach ($configCandidates as $candidate) {
-    if (file_exists($candidate)) {
-        require_once $candidate;
-        break;
-    }
-}
-    if (function_exists('getDBConnection')) {
+// 1. Obtener productos de la base de datos o API (cargado vía tenant.php)
+    if (function_exists('getDBConnection') && (!defined('ARA_TENANT_CONFIG_FOUND') || ARA_TENANT_CONFIG_FOUND)) {
         try {
             $pdo = getDBConnection();
             $stmt = $pdo->query("SELECT `id`, `title`, `images`, `image`, `price`, `created_at` FROM `products` WHERE (`is_visible` = 1 OR `is_visible` IS NULL) ORDER BY `id` DESC LIMIT 10000");

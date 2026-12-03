@@ -9,24 +9,11 @@ header('Content-Type: application/manifest+json; charset=utf-8');
 header('Cache-Control: no-cache, must-revalidate, max-age=0');
 header('Access-Control-Allow-Origin: *');
 
-// 1. Cargar configuración de base de datos
-$configLoaded = false;
-$configCandidates = [
-    __DIR__ . '/lib/config.php',
-    __DIR__ . '/public/lib/config.php',
-    dirname(__DIR__) . '/lib/config.php',
-    dirname(__DIR__) . '/public/lib/config.php'
-];
-foreach ($configCandidates as $candidate) {
-    if (file_exists($candidate)) {
-        require_once $candidate;
-        $configLoaded = true;
-        break;
-    }
-}
+// 1. Cargar configuración de base de datos vía resolutor de tenant
+require_once __DIR__ . '/lib/tenant.php';
 
 $settings = [];
-if ($configLoaded && function_exists('getDBConnection')) {
+if (function_exists('getDBConnection') && (!defined('ARA_TENANT_CONFIG_FOUND') || ARA_TENANT_CONFIG_FOUND)) {
     try {
         $pdo = getDBConnection();
         $stmt = $pdo->query("SELECT `setting_key`, `setting_value` FROM `settings` WHERE `setting_key` IN ('storeName', 'seoTitle', 'seoDescription', 'appIconUrl', 'logoUrl', 'primaryColor', 'theme_color')");
@@ -147,8 +134,8 @@ $manifest = [
     ]
 ];
 
-// Solo incluir capturas si los archivos existen físicamente para evitar errores 404 en Chromium
-if (file_exists(__DIR__ . '/screenshots/desktop.jpg') && file_exists(__DIR__ . '/screenshots/mobile.jpg')) {
+// Solo incluir capturas si los archivos existen físicamente en el directorio del tenant
+if (file_exists(TENANT_SCREENSHOTS_DIR . '/desktop.jpg') && file_exists(TENANT_SCREENSHOTS_DIR . '/mobile.jpg')) {
     $manifest['screenshots'] = [
         [
             'src' => '/screenshots/desktop.jpg',

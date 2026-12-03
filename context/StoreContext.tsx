@@ -1,6 +1,6 @@
 
 import React, { createContext, useContext, useEffect, ReactNode, useRef, useState, useCallback } from 'react';
-import { StoreContextType, Order, Product, Category, Branch, Coupon, ActivityLog, Customer } from '../types';
+import { StoreContextType, Order, Product, Category, Branch, Coupon, ActivityLog, Customer, CreditsOverviewSummary } from '../types';
 import { api } from '../services/api';
 import { extractCedula } from '../utils/customerUtils';
 
@@ -29,6 +29,7 @@ const DataSynchronizer = ({ children }: { children?: ReactNode }) => {
     // Estados Multi-Sede
     const [branches, setBranches] = useState<Branch[]>([]);
     const [currentBranch, setCurrentBranch] = useState<Branch | null>(null);
+    const [creditsSummary, setCreditsSummary] = useState<CreditsOverviewSummary | null>(null);
 
     const hasInitialLoad = useRef(false);
     const hasEnforcedBranch = useRef(false); // FIX SEGURIDAD: flag anti-bucle
@@ -205,6 +206,10 @@ const DataSynchronizer = ({ children }: { children?: ReactNode }) => {
                     pickupBranchId: parseInt(o.pickupBranchId || o.pickup_branch_id || '0'),
                     stockDeducted: Boolean(o.stockDeducted || o.stock_deducted),
                     couponCode: o.couponCode || o.coupon_code || undefined,
+                    paymentStatus: o.paymentStatus || o.payment_status || 'paid',
+                    creditAccountId: o.creditAccountId || o.credit_account_id || undefined,
+                    cashPaidUsd: Number(o.cashPaidUsd ?? o.cash_paid_usd ?? 0),
+                    creditAmountUsd: Number(o.creditAmountUsd ?? o.credit_amount_usd ?? 0),
                     items: Array.isArray(parsedItems) ? parsedItems : []
                 };
             }).sort((a: Order, b: Order) => b.date - a.date);
@@ -234,7 +239,14 @@ const DataSynchronizer = ({ children }: { children?: ReactNode }) => {
                     orderCount: Number(c.orderCount || c.order_count || 0),
                     lastOrderDate: Number(c.lastOrderDate || c.last_order_date || 0),
                     orderIds: Array.isArray(c.orderIds) ? c.orderIds : [],
-                    createdAt: Number(c.createdAt || c.created_at || 0) || undefined
+                    createdAt: Number(c.createdAt || c.created_at || 0) || undefined,
+                    creditLimit: c.creditLimit !== undefined && c.creditLimit !== null ? Number(c.creditLimit) : (c.credit_limit !== undefined && c.credit_limit !== null ? Number(c.credit_limit) : null),
+                    creditBlocked: Boolean(c.creditBlocked ?? c.credit_blocked),
+                    walletBalanceUsd: Number(c.walletBalanceUsd ?? c.wallet_balance_usd ?? 0),
+                    creditAutoRemind: Boolean(c.creditAutoRemind ?? c.credit_auto_remind),
+                    creditNotes: c.creditNotes ?? c.credit_notes ?? undefined,
+                    creditBalanceUsd: Number(c.creditBalanceUsd ?? c.credit_balance_usd ?? 0),
+                    creditOverdueCount: Number(c.creditOverdueCount ?? c.credit_overdue_count ?? 0),
                 };
             });
         };
@@ -242,6 +254,7 @@ const DataSynchronizer = ({ children }: { children?: ReactNode }) => {
         setOrders(normalizeOrders(data.orders || []));
         setCustomers(normalizeCustomers(data.customers || []));
         setCoupons(normalizeCoupons(data.coupons || []));
+        setCreditsSummary(data.creditsSummary || null);
     };
 
     // --- GESTIÓN DE LOGS CENTRALIZADA (SQL BACKEND) ---
@@ -432,6 +445,7 @@ const DataSynchronizer = ({ children }: { children?: ReactNode }) => {
             setIsSearchOpen: useCart().setIsSearchOpen,
 
             resetStore: async (opts) => { await api.resetDatabase(opts); refreshStoreData(); },
+            creditsSummary,
             refreshStoreData
         }}>
             {children}
